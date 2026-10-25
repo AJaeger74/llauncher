@@ -224,6 +224,7 @@
   "msg_download_empty": "Verbindung zum Server konnte nicht hergestellt werden.",
   "msg_download_incomplete": "Download unvollständig ({current}/{total} Byte). Erneut versuchen...",
   "msg_no_files_found": "Keine Dateien gefunden.",
+  "msg_no_gguf_files": "Keine .gguf-Dateien gefunden — das Repository enthält {count} Datei(en), aber keine GGUF-Modelle (vermutlich eine PyTorch-Release).",
   "msg_repo_loading_failed": "Repository-Dateien konnten nicht geladen werden: {error}",
   "msg_file_exists": "Datei existiert bereits unter:\n{path}\n\nÜberschreiben?",
   "msg_yes": "Ja",

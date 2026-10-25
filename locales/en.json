@@ -225,6 +225,7 @@
   "msg_download_empty": "Could not connect to server.",
   "msg_download_incomplete": "Download incomplete ({current}/{total} bytes). Retrying...",
   "msg_no_files_found": "No files found.",
+  "msg_no_gguf_files": "No .gguf files found — the repo contains {count} file(s), but none are GGUF models (likely a PyTorch release).",
   "msg_repo_loading_failed": "Failed to load repo files: {error}",
   "msg_file_exists": "File already exists at:\n{path}\n\nOverwrite?",
   "msg_yes": "Yes",

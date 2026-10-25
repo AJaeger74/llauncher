@@ -801,7 +801,15 @@ class HfDownloadDialog(QDialog):
         # Filter to only .gguf files
         gguf_files = [f for f in files if f["filename"].lower().endswith(".gguf")]
         if not gguf_files:
-            self.status_label.setText(gettext("msg_no_files_found"))
+            # Distinguish "repo is empty" from "repo has files but none are GGUF"
+            # (e.g. a PyTorch/safetensors-only release) — the latter is common
+            # and the user needs to know the listing worked.
+            if files:
+                self.status_label.setText(
+                    gettext("msg_no_gguf_files").format(count=len(files))
+                )
+            else:
+                self.status_label.setText(gettext("msg_no_files_found"))
             self.file_combo.setEnabled(False)
             self.download_btn.setEnabled(False)
             self.batch_btn.setEnabled(False)
