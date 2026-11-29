@@ -106,15 +106,16 @@ def main():
     from i18n import I18nManager
     I18nManager.get_instance().load_language("en")
 
-    # ── T1: SettingsDialog Sektion + 4-Tupel ─────────────────────────────
+    # ── T1: SettingsDialog Sektion + 5-Tupel ─────────────────────────────
     from settings_dialog import SettingsDialog
     dlg = SettingsDialog(None, False, "en",
                          launch_cmd_start="a b", launch_cmd_finish="c d")
     assert dlg.cmd_start_edit.text() == "a b"
     assert dlg.cmd_finish_edit.text() == "c d"
-    light, lang, cs, cf = dlg.get_settings()
+    light, lang, cs, cf, scan = dlg.get_settings()
     assert (cs, cf) == ("a b", "c d"), (cs, cf)
-    print("T1 OK: SettingsDialog Sektion + get_settings 4-Tupel")
+    assert scan is True, "scan_on_download Default muss True sein"
+    print("T1 OK: SettingsDialog Sektion + get_settings 5-Tupel")
 
     # ── Window (echter Build) + Arch-Checks wegpatchen ───────────────────
     import llauncher as llmod

@@ -541,6 +541,22 @@ class BatchDownloadWorker(QThread):
         self._signal_emitted = True
         self.finished_signal.emit(ok, message)
 
+def _scan_on_download_enabled() -> bool:
+    """GGUF Radar Scan nach Download aktiv?
+
+    Config-Key `scan_on_download` in ~/.llauncher/config.json, Default: an.
+    """
+    try:
+        config_path = Path.home() / ".llauncher" / "config.json"
+        if config_path.exists():
+            with open(config_path, "r") as f:
+                config = json.load(f)
+            return bool(config.get("scan_on_download", True))
+    except Exception:
+        pass
+    return True
+
+
 # ===================================================================
 # Dialog
 # ===================================================================
@@ -553,11 +569,15 @@ class HfDownloadDialog(QDialog):
         self.current_light_theme = current_light_theme
         self.worker = None  # HfDownloadWorker instance
         self.batch_worker = None  # BatchDownloadWorker instance
+        self.scan_worker = None  # GgufScanWorker instance
+        self._scan_files: list[str] = []  # Dateien des laufenden Nach-Downloads-Scans
+        self._scan_close_after = False  # Dialog nach Scan schliessen (Single-Download)
         self._file_list = []  # Current file list from HF API
         self._current_short_id = None
         self._current_dir_path = ""  # Subdirectory scope of the current listing
         self._request_counter = 0  # Monotonically increasing request ID
         self._last_dst: str | None = None  # Target path of the last download
+        self._last_batch_files: list[str] = []  # Target paths of the last batch
 
         self.setup_ui()
         self.apply_theme(current_light_theme)
@@ -1112,6 +1132,7 @@ class HfDownloadDialog(QDialog):
         self.progress_bar.setRange(0, 100)
         self.status_label.setText(gettext("msg_downloading"))
         self._last_dst = None
+        self._last_batch_files = [str(Path(base_dir) / f["filename"]) for f in missing]
 
         if self.batch_worker is not None and self.batch_worker.isRunning():
             self.batch_worker.cancel()
@@ -1142,9 +1163,92 @@ class HfDownloadDialog(QDialog):
         self.batch_btn.setEnabled(True)
         if success:
             QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
+            # Neu heruntergeladene Dateien mit GGUF Radar scannen (Dialog bleibt offen)
+            self._start_post_download_scan(self._last_batch_files)
         else:
             QMessageBox.critical(self, gettext("hf_dl_dialog_title"), message)
         self.status_label.setText(message)
+
+    # ===================================================================
+    # GGUF Radar Nach-Download-Scan
+    # ===================================================================
+
+    def _start_post_download_scan(self, files: list[str], close_after: bool = False) -> bool:
+        """Scannt neu heruntergeladene GGUF-Dateien mit GGUF Radar.
+
+        Nur die neu heruntergeladenen Dateien, nicht den ganzen Model-Ordner.
+        Liefert True, wenn ein Scan gestartet wurde (Dialog bleibt bis zum
+        Ergebnis offen), sonst False (Dialog darf schliessen).
+        """
+        files = [f for f in files if f and f.lower().endswith(".gguf") and os.path.exists(f)]
+        if not files or not _scan_on_download_enabled():
+            return False
+
+        # Lokaler Import: Download-Dialog funktioniert auch ohne numpy/jinja2,
+        # dann wird der Scan mit Hinweis übersprungen.
+        try:
+            from gguf_scan_dialog import GgufScanWorker
+        except Exception as exc:
+            self.status_label.setText(gettext("msg_scan_unavailable").format(error=str(exc)))
+            return False
+
+        if self.scan_worker is not None and self.scan_worker.isRunning():
+            self.scan_worker.cancel()
+            self.scan_worker.wait(3000)
+
+        self._scan_files = files
+        self._scan_close_after = close_after
+        self.scan_worker = GgufScanWorker(files, parent=self)
+        self.scan_worker.progress.connect(self._on_scan_progress)
+        self.scan_worker.finished_signal.connect(self._on_scan_finished)
+
+        # UI-Zustand: scannen (neue Downloads verhindern, bis fertig)
+        self.url_edit.setEnabled(False)
+        self.file_combo.setEnabled(False)
+        self.download_btn.setEnabled(False)
+        self.batch_btn.setEnabled(False)
+        self.size_label.setVisible(False)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self._update_scan_status(0)
+        self.scan_worker.start()
+        return True
+
+    def _update_scan_status(self, index: int):
+        total = len(self._scan_files)
+        name = Path(self._scan_files[index]).name if 0 <= index < total else ""
+        self.status_label.setText(
+            gettext("msg_scanning_model").format(index=index + 1, total=total, file=name)
+        )
+
+    def _on_scan_progress(self, progress):
+        index, done, total = progress
+        if total > 0:
+            self.progress_bar.setValue(int(done * 100 // total))
+        self._update_scan_status(index)
+
+    def _on_scan_finished(self, results: list):
+        self.download_btn.setEnabled(True)
+        self.batch_btn.setEnabled(True)
+        self.url_edit.setEnabled(True)
+        self.file_combo.setEnabled(True)
+        self.progress_bar.setVisible(False)
+
+        if results:
+            from gguf_scan_dialog import GgufScanResultDialog
+
+            dialog = GgufScanResultDialog(
+                self, results, light_theme=self.current_light_theme
+            )
+            dialog.exec()
+            order = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
+            worst = max((r.verdict for r in results), key=lambda v: order.get(v, 0))
+            self.status_label.setText(
+                gettext("msg_scan_done").format(count=len(results), verdict=worst)
+            )
+        if self._scan_close_after:
+            self.reject()
 
     def _on_size_changed(self, filename: str, current_bytes: int):
         """Update file size label from filesystem."""
@@ -1172,8 +1276,12 @@ class HfDownloadDialog(QDialog):
             QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
             # Ask whether to adopt a downloaded mmproj as the current setting
             self._ask_mmproj_adoption()
-            # Close the dialog after user dismisses the success message
-            self.reject()
+            # GGUF Radar Scan: bei gestartetem Scan bleibt der Dialog bis zum
+            # Ergebnis offen (s. _on_scan_finished), sonst schliessen.
+            if not self._start_post_download_scan(
+                [self._last_dst] if self._last_dst else [], close_after=True
+            ):
+                self.reject()
         else:
             QMessageBox.critical(self, gettext("hf_dl_dialog_title"), message)
             # Leave dialog open on error so user can try again
@@ -1298,6 +1406,11 @@ class HfDownloadDialog(QDialog):
         if self.batch_worker and self.batch_worker.isRunning():
             self.batch_worker.cancel()
             self.batch_worker.wait(5000)  # batch may be between files
+        if self.scan_worker and self.scan_worker.isRunning():
+            # Stopp nur zwischen Dateien; ein laufender Datei-Scan läuft
+            # read-only zu Ende, das Ergebnis-Dialog erscheint noch.
+            self.scan_worker.cancel()
+            self.scan_worker.wait(1000)
         super().reject()
 
     def closeEvent(self, event):
@@ -1308,4 +1421,7 @@ class HfDownloadDialog(QDialog):
         if self.batch_worker and self.batch_worker.isRunning():
             self.batch_worker.cancel()
             self.batch_worker.wait(5000)
+        if self.scan_worker and self.scan_worker.isRunning():
+            self.scan_worker.cancel()
+            self.scan_worker.wait(1000)
         event.accept()

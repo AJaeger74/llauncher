@@ -9,7 +9,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-    QPushButton, QLineEdit, QWidget, QFrame
+    QPushButton, QLineEdit, QWidget, QFrame, QCheckBox
 )
 
 # Import i18n gettext function
@@ -46,13 +46,14 @@ class SettingsDialog(QDialog):
     settings_changed = pyqtSignal(bool, str)  # light_theme, language
     
     def __init__(self, parent=None, current_light_theme: bool = False, current_language: str = 'en', lang_reload_callback=None,
-                 launch_cmd_start: str = "", launch_cmd_finish: str = ""):
+                 launch_cmd_start: str = "", launch_cmd_finish: str = "", scan_on_download: bool = True):
         super().__init__(parent)
         self.current_light_theme = current_light_theme
         self.current_language = current_language
         self.lang_reload_callback = lang_reload_callback
         self._launch_cmd_start = launch_cmd_start or ""
         self._launch_cmd_finish = launch_cmd_finish or ""
+        self._scan_on_download = bool(scan_on_download)
         
         self.setup_ui()
         self.apply_theme(self.current_light_theme)
@@ -137,6 +138,14 @@ class SettingsDialog(QDialog):
         cmd_layout.addWidget(cmd_finish_label)
         cmd_layout.addWidget(self.cmd_finish_edit)
         layout.addWidget(cmd_group)
+
+        # GGUF Radar scan after HF download
+        self.scan_checkbox = QCheckBox(gettext("lbl_scan_on_download"))
+        self.scan_checkbox.setObjectName("scan_checkbox")
+        self.scan_checkbox.setToolTip(gettext("tooltip_scan_on_download"))
+        self.scan_checkbox.setChecked(self._scan_on_download)
+        layout.addWidget(self.scan_checkbox)
+
         layout.addStretch()
         
         # Buttons
@@ -192,6 +201,10 @@ class SettingsDialog(QDialog):
         if cmd_finish_edit:
             cmd_finish_edit.setPlaceholderText(gettext("placeholder_launch_cmd_finish"))
             cmd_finish_edit.setToolTip(gettext("tooltip_launch_cmd_finish"))
+        scan_checkbox = self.findChild(QCheckBox, "scan_checkbox")
+        if scan_checkbox:
+            scan_checkbox.setText(gettext("lbl_scan_on_download"))
+            scan_checkbox.setToolTip(gettext("tooltip_scan_on_download"))
     
     def apply_theme(self, use_light: bool):
         """Apply theme to dialog."""
@@ -200,7 +213,7 @@ class SettingsDialog(QDialog):
     
     def accept(self):
         """Handle save button click - return flag for app restart if language changed."""
-        _, new_lang, _, _ = self.get_settings()
+        _, new_lang, _, _, _ = self.get_settings()
         self.restart_on_language_change = (new_lang != self.current_language)
         super().accept()
     
@@ -213,4 +226,6 @@ class SettingsDialog(QDialog):
         launch_cmd_start = self.cmd_start_edit.text().strip() if hasattr(self, 'cmd_start_edit') else ""
         launch_cmd_finish = self.cmd_finish_edit.text().strip() if hasattr(self, 'cmd_finish_edit') else ""
 
-        return light_mode, selected_lang, launch_cmd_start, launch_cmd_finish
+        scan_on_download = self.scan_checkbox.isChecked() if hasattr(self, 'scan_checkbox') else True
+
+        return light_mode, selected_lang, launch_cmd_start, launch_cmd_finish, scan_on_download

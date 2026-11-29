@@ -296,11 +296,13 @@ class llauncher(QMainWindow):
             lang = config.get("language", "en")
             launch_cmd_start = config.get("launch_cmd_start", "")
             launch_cmd_finish = config.get("launch_cmd_finish", "")
+            scan_on_download = config.get("scan_on_download", True)
         except Exception:
             use_light = False
             lang = "en"
             launch_cmd_start = ""
             launch_cmd_finish = ""
+            scan_on_download = True
         
         def reload_language(new_lang):
                 """Callback to reload language immediately."""
@@ -310,9 +312,10 @@ class llauncher(QMainWindow):
         
         dialog = SettingsDialog(self, use_light, lang,
                                 launch_cmd_start=launch_cmd_start,
-                                launch_cmd_finish=launch_cmd_finish)
+                                launch_cmd_finish=launch_cmd_finish,
+                                scan_on_download=scan_on_download)
         if dialog.exec() == 1:  # QDialog.DialogCode.Accepted
-            new_light, new_lang, cmd_start, cmd_finish = dialog.get_settings()
+            new_light, new_lang, cmd_start, cmd_finish, scan_on_download = dialog.get_settings()
             
             # Save settings to config
             try:
@@ -322,6 +325,7 @@ class llauncher(QMainWindow):
                 config["language"] = new_lang
                 config["launch_cmd_start"] = cmd_start
                 config["launch_cmd_finish"] = cmd_finish
+                config["scan_on_download"] = scan_on_download
                 with open(Path.home() / ".llauncher" / "config.json", 'w') as f:
                     json.dump(config, f, indent=2)
             except Exception:
