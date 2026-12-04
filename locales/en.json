@@ -231,6 +231,7 @@
   "msg_yes": "Yes",
   "msg_no": "No",
   "msg_download_cancelled": "Download cancelled.",
+  "msg_download_cancel_requested": "Cancelling download...",
   "msg_downloading_file": "Downloading {index} of {total}:\n{file}",
   "msg_batch_confirm": "Download {count} file(s) ({size}) to:\n{path}\n\nSubdirectories are preserved.",
   "msg_batch_complete": "Download complete: {count} file(s) saved to {path}",

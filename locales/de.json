@@ -230,6 +230,7 @@
   "msg_yes": "Ja",
   "msg_no": "Nein",
   "msg_download_cancelled": "Download abgebrochen.",
+  "msg_download_cancel_requested": "Download wird abgebrochen...",
   "msg_downloading_file": "Lade {index} von {total}:\n{file}",
   "msg_batch_confirm": "{count} Datei(en) ({size}) herunterladen nach:\n{path}\n\nUnterverzeichnisse werden beibehalten.",
   "msg_batch_complete": "Download abgeschlossen: {count} Datei(en) gespeichert unter {path}",

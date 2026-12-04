@@ -20,14 +20,16 @@ import math
 import os
 import re
 import shutil
+import socket
 import sys
+import time
 import ctypes
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 from urllib.request import Request, urlopen
 from datetime import datetime
 
-from PyQt6.QtCore import QThread, pyqtSignal, Qt
+from PyQt6.QtCore import QThread, QTimer, pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QProgressBar, QFileDialog, QMessageBox,
@@ -222,6 +224,23 @@ def _async_raise(tid, exc_type):
         pass
 
 
+def _socket_of(resp):
+    """Extract the underlying socket from an urllib HTTPResponse.
+
+    resp.fp is usually a BufferedReader wrapping a SocketIO whose _sock is
+    the (possibly SSL-wrapped) socket. Walk down defensively – any step may
+    be missing depending on the Python version.
+    """
+    obj = getattr(resp, "fp", None)
+    for _ in range(3):
+        if obj is None:
+            return None
+        if hasattr(obj, "shutdown"):
+            return obj
+        obj = getattr(obj, "raw", None) or getattr(obj, "_sock", None)
+    return None
+
+
 class HfDownloadWorker(QThread):
     """Worker thread for downloading a file from Hugging Face."""
 
@@ -235,6 +254,7 @@ class HfDownloadWorker(QThread):
         self.file_path = file_path
         self.target_dir = target_dir
         self._cancelled = False
+        self._signal_emitted = False
         self.result_ok: bool | None = None  # Set in run(); pollable without signals
         self.result_msg = ""
 
@@ -244,10 +264,19 @@ class HfDownloadWorker(QThread):
         # 1. Set the cancellation flag – the download loop checks this each iteration.
         self._cancelled = True
 
-        # 2. If a response object is still open, close its socket to unblock urlopen.
-        if hasattr(self, "_current_response") and self._current_response:
+        # 2. Shut the socket down so a blocking resp.read() wakes up with an
+        #    error instead of hanging until the 30 s timeout. close() alone
+        #    does not reliably unblock a concurrent recv(); shutdown() does.
+        resp = getattr(self, "_current_response", None)
+        if resp is not None:
+            sock = _socket_of(resp)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
             try:
-                self._current_response.fp.close()
+                resp.close()
             except Exception:
                 pass
 
@@ -261,7 +290,13 @@ class HfDownloadWorker(QThread):
             pass
 
     def _emit_finished(self, ok: bool, message: str):
-        """Record the outcome (pollable by BatchDownloadWorker) and emit it."""
+        """Record the outcome (pollable by BatchDownloadWorker) and emit it.
+
+        Guarded so the signal fires exactly once, even if a KeyboardInterrupt
+        injected by cancel() lands after a normal emission.
+        """
+        if getattr(self, "_signal_emitted", False):
+            return
         if self.result_ok is None:
             self.result_ok, self.result_msg = ok, message
         self._signal_emitted = True
@@ -298,6 +333,11 @@ class HfDownloadWorker(QThread):
         attempt = 0
 
         while True:
+            # Cancellation wins over everything – never retry a cancelled download.
+            if self._cancelled:
+                self._emit_finished(False, gettext("msg_download_cancelled"))
+                return
+
             # --- Check for resume candidate -----------------------------
             start_pos = 0
             if partial_path.exists():
@@ -337,8 +377,14 @@ class HfDownloadWorker(QThread):
                     with open(partial_path, mode) as fh:
                         bytes_written_this_session = 0
                         while True:
+                            # Check for cancellation before each chunk – a
+                            # cancel() during a slow read is noticed here.
+                            if self._cancelled:
+                                download_aborted = True
+                                break
+
                             chunk = resp.read(CHUNK_SIZE)
-                            
+
                             if not chunk:
                                 # Empty chunk = end of stream. Read real size
                                 # from disk to handle any last partial writes.
@@ -364,17 +410,12 @@ class HfDownloadWorker(QThread):
                             first_chunk = False
                             fh.write(chunk)
                             fh.flush()
-                            os.fsync(fh.fileno())
                             bytes_written_this_session += len(chunk)
 
-                            # Check for cancellation every chunk
-                            if self._cancelled:
-                                download_aborted = True
-                                break
-
-                            # Read real on-disk size after fsync for accurate
-                            # progress reporting.
-                            sz = os.path.getsize(partial_path)
+                            # Track the on-disk size in memory instead of a
+                            # getsize() syscall per chunk – same value, far
+                            # cheaper on fast links.
+                            sz = start_pos + bytes_written_this_session
                             self.size_changed.emit(
                                 self.file_path,
                                 sz,
@@ -401,6 +442,12 @@ class HfDownloadWorker(QThread):
                 return  # done, no more retries needed
 
             except Exception as exc:
+                # Cancellation surfaces here as an exception (the socket was
+                # shut down by cancel()). Never retry a cancelled download.
+                if self._cancelled:
+                    self._emit_finished(False, gettext("msg_download_cancelled"))
+                    return
+
                 attempt += 1
                 error_msg = str(exc)
 
@@ -411,9 +458,9 @@ class HfDownloadWorker(QThread):
                     )
                     return
 
-                # Not final – wait with exponential backoff and retry
-                import time
-
+                # Not final – wait with exponential backoff and retry.
+                # Sleep in small slices so cancel() takes effect immediately
+                # instead of after up to 30 s.
                 wait_time = min(2 ** attempt, 30)  # cap at 30s
                 # Read on-disk size for accurate progress during retry wait
                 current = os.path.getsize(partial_path) if partial_path.exists() else start_pos
@@ -425,7 +472,9 @@ class HfDownloadWorker(QThread):
                 if self._total_size is not None and self._total_size > 0:
                     pct = min(100, int(current * 100 // self._total_size))
                     self.progress_percent.emit(pct)
-                time.sleep(wait_time)
+                deadline = time.monotonic() + wait_time
+                while not self._cancelled and time.monotonic() < deadline:
+                    time.sleep(min(0.2, deadline - time.monotonic()))
 
 # ===================================================================
 # Worker thread – fetches file listings in the background
@@ -561,6 +610,26 @@ def _scan_on_download_enabled() -> bool:
 # Dialog
 # ===================================================================
 
+_RETIRED_WORKERS = []  # module-level keep-alive: QThreads replaced while
+                       # still running must not be garbage-collected, that
+                       # would abort the process. Released on finish.
+
+
+def _retire_worker(worker):
+    """Keep a running QThread alive until it finishes on its own."""
+    if worker is None:
+        return
+    _RETIRED_WORKERS.append(worker)
+    worker.finished.connect(lambda w=worker: _release_retired(w))
+
+
+def _release_retired(worker):
+    try:
+        _RETIRED_WORKERS.remove(worker)
+    except ValueError:
+        pass
+
+
 class HfDownloadDialog(QDialog):
     """Dialog for downloading model files from Hugging Face Hub."""
 
@@ -570,6 +639,8 @@ class HfDownloadDialog(QDialog):
         self.worker = None  # HfDownloadWorker instance
         self.batch_worker = None  # BatchDownloadWorker instance
         self.scan_worker = None  # GgufScanWorker instance
+        self._shutting_down = False  # True while a cancel/close is winding down
+        self._shutdown_timer = None
         self._scan_files: list[str] = []  # Dateien des laufenden Nach-Downloads-Scans
         self._scan_close_after = False  # Dialog nach Scan schliessen (Single-Download)
         self._file_list = []  # Current file list from HF API
@@ -793,8 +864,9 @@ class HfDownloadDialog(QDialog):
         # Only cancel the previous request if it's still running (don't kill mid-flight)
         if hasattr(self, '_files_worker') and self._files_worker is not None:
             if self._files_worker.isRunning():
-                self._files_worker.terminate()
-                self._files_worker.wait(1000)
+                # Never QThread.terminate() a Python thread – retire it instead
+                # (keep-alive until it finishes on its own).
+                _retire_worker(self._files_worker)
 
         self.loading_label.setVisible(True)
         self.status_label.setText("")
@@ -1053,8 +1125,10 @@ class HfDownloadDialog(QDialog):
         # --- Create and start the worker ----------------------------------
 
         if self.worker is not None and self.worker.isRunning():
-            self.worker.terminate()
-            self.worker.wait(1000)
+            # Never QThread.terminate() – cancel cooperatively and keep the
+            # old worker alive until it has finished on its own.
+            self.worker.cancel()
+            _retire_worker(self.worker)
 
         self.worker = HfDownloadWorker(short_id, file_path, target_dir)
         self.worker.size_changed.connect(self._on_size_changed)
@@ -1157,6 +1231,8 @@ class HfDownloadDialog(QDialog):
 
     def _on_batch_finished(self, success: bool, message: str):
         """Handle batch download completion."""
+        if self._shutting_down:
+            return  # user cancelled – no error popup, dialog is closing
         self.progress_bar.setValue(100 if success else 0)
         self.size_label.setVisible(True)
         self.download_btn.setEnabled(True)
@@ -1267,6 +1343,8 @@ class HfDownloadDialog(QDialog):
 
     def _on_download_finished(self, success: bool, message: str):
         """Handle download completion."""
+        if self._shutting_down:
+            return  # user cancelled – no error popup, dialog is closing
         # Set final progress bar state
         self.progress_bar.setValue(100 if success else 0)
         # Ensure size label is visible
@@ -1397,31 +1475,101 @@ class HfDownloadDialog(QDialog):
         painter.end()
         return QIcon(pixmap)
 
+    def _begin_shutdown(self):
+        """Cancel all running workers without blocking the GUI thread.
+
+        Returns True if everything already stopped (dialog may close now),
+        False if a deferred close was scheduled instead. Closing a dialog
+        while one of its QThreads is still running aborts the process, so
+        the actual close is deferred until every worker has finished.
+        """
+        running = [
+            w for w in (self.worker, self.batch_worker, self.scan_worker)
+            if w is not None and w.isRunning()
+        ]
+        for w in running:
+            try:
+                w.cancel()
+            except Exception:
+                pass
+
+        if not running:
+            return True
+
+        # Give workers a moment to stop; meanwhile the GUI stays responsive
+        # and shows a status instead of freezing on worker.wait().
+        self._shutting_down = True
+        self._shutdown_started = time.monotonic()
+        self.status_label.setText(gettext("msg_download_cancel_requested"))
+        self.download_btn.setEnabled(False)
+        self.batch_btn.setEnabled(False)
+
+        if self._shutdown_timer is None:
+            self._shutdown_timer = QTimer(self)
+            self._shutdown_timer.setInterval(200)
+            self._shutdown_timer.timeout.connect(self._check_shutdown)
+        self._shutdown_timer.start()
+        return False
+
+    @staticmethod
+    def _detach_worker(worker):
+        """Last resort: a worker that refuses to die must not block the
+        dialog forever, and must not be garbage-collected while running.
+        Cancel it, cut every signal so nothing touches the dialog after it
+        is gone, and keep the QThread object alive until it ends."""
+        try:
+            worker.cancel()
+        except Exception:
+            pass
+        for sig_name in ("size_changed", "progress_percent", "finished_signal",
+                         "file_started", "progress", "file_done",
+                         "files_ready", "error_occurred"):
+            sig = getattr(worker, sig_name, None)
+            if sig is not None:
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+        _retire_worker(worker)
+
+    def _check_shutdown(self):
+        """Poll from the event loop: close the dialog once all workers stopped."""
+        still_running = [
+            w for w in (self.worker, self.batch_worker, self.scan_worker)
+            if w is not None and w.isRunning()
+        ]
+        if still_running:
+            # Safety valve: after 20 s a cancelled worker should be long gone
+            # (socket shutdown + cooperative flag). Detach stragglers so the
+            # dialog can close without risking a crash.
+            if time.monotonic() - getattr(self, "_shutdown_started", 0) < 20:
+                return
+            for w in still_running:
+                self._detach_worker(w)
+        if self._shutdown_timer is not None:
+            self._shutdown_timer.stop()
+        # Re-enter the normal close path; now that no worker runs, it closes.
+        self.close()
+
     def reject(self):
-        """Called when user clicks Cancel or closes the dialog via X button.
-        Cancels any running download before proceeding."""
-        if self.worker and self.worker.isRunning():
-            self.worker.cancel()
-            self.worker.wait(3000)  # graceful termination window
-        if self.batch_worker and self.batch_worker.isRunning():
-            self.batch_worker.cancel()
-            self.batch_worker.wait(5000)  # batch may be between files
-        if self.scan_worker and self.scan_worker.isRunning():
-            # Stopp nur zwischen Dateien; ein laufender Datei-Scan läuft
-            # read-only zu Ende, das Ergebnis-Dialog erscheint noch.
-            self.scan_worker.cancel()
-            self.scan_worker.wait(1000)
-        super().reject()
+        """Called when user clicks Cancel or the dialog is rejected.
+
+        Cancels running downloads first. If a worker needs a moment to
+        stop, the dialog stays open briefly (with a status message) and
+        closes itself as soon as the worker has finished – closing while
+        a QThread is still running would crash the app.
+        """
+        if self._begin_shutdown():
+            super().reject()
 
     def closeEvent(self, event):
-        """Cancel any running download when dialog is closed (e.g. via X button)."""
-        if self.worker and self.worker.isRunning():
-            self.worker.cancel()
-            self.worker.wait(5000)  # give more time for cleanup via closeEvent path
-        if self.batch_worker and self.batch_worker.isRunning():
-            self.batch_worker.cancel()
-            self.batch_worker.wait(5000)
-        if self.scan_worker and self.scan_worker.isRunning():
-            self.scan_worker.cancel()
-            self.scan_worker.wait(1000)
-        event.accept()
+        """Cancel any running download when dialog is closed (e.g. via X button).
+
+        Same deferred-close logic as reject(): the event is ignored while
+        workers are still winding down, and the close is retried once they
+        have stopped.
+        """
+        if self._begin_shutdown():
+            event.accept()
+        else:
+            event.ignore()
