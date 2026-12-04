@@ -247,6 +247,8 @@ class HfDownloadWorker(QThread):
     size_changed = pyqtSignal(str, object)  # filename, current_bytes_on_disk (object to avoid 32-bit PyQt int truncation)
     progress_percent = pyqtSignal(int)  # 0-100
     finished_signal = pyqtSignal(bool, str)  # success, result_message
+    cdn_changed = pyqtSignal(str)  # hostname of the CDN edge actually serving the file
+    speed_changed = pyqtSignal(float)  # recent download speed in MB/s (rolling ~3 s window)
 
     def __init__(self, short_id: str, file_path: str, target_dir: str):
         super().__init__()
@@ -358,6 +360,17 @@ class HfDownloadWorker(QThread):
                     self._current_response = resp  # For cancellation from closeEvent
                     status_code = resp.status
                     content_length = resp.headers.get('Content-Length')
+
+                    # Which CDN edge is actually serving us? HF redirects to
+                    # a signed URL (e.g. us.aws.cdn.hf.co). Report the host so
+                    # the user can see where the traffic goes – and reconnect
+                    # (fresh redirect) if this edge turns out to be slow.
+                    try:
+                        cdn_host = urlparse(resp.geturl()).hostname or ""
+                    except Exception:
+                        cdn_host = ""
+                    if cdn_host:
+                        self.cdn_changed.emit(cdn_host)
                     
                     # Compute total file size for progress bar
                     # For fresh download: total = content_length
@@ -373,6 +386,12 @@ class HfDownloadWorker(QThread):
                     mode = "ab" if start_pos > 0 else "wb"
                     first_chunk = True
                     download_aborted = False
+
+                    # Rolling recent-speed tracking: (monotonic time, cumulative
+                    # bytes) samples over a ~3 s window, emitted at most once
+                    # per second. Reset for every (retry) attempt.
+                    speed_window: list[tuple[float, int]] = []
+                    last_speed_emit = time.monotonic()
 
                     with open(partial_path, mode) as fh:
                         bytes_written_this_session = 0
@@ -411,6 +430,24 @@ class HfDownloadWorker(QThread):
                             fh.write(chunk)
                             fh.flush()
                             bytes_written_this_session += len(chunk)
+
+                            # Recent speed over the last ~3 s of this stream.
+                            # Keep at least the two newest samples: on slow
+                            # links a single read() can take seconds (it blocks
+                            # until CHUNK_SIZE bytes arrive), and trimming to
+                            # an empty/one-entry window would never emit.
+                            now = time.monotonic()
+                            speed_window.append((now, bytes_written_this_session))
+                            while len(speed_window) > 2 and now - speed_window[0][0] > 3.0:
+                                speed_window.pop(0)
+                            if now - last_speed_emit >= 1.0 and len(speed_window) >= 2:
+                                t0, b0 = speed_window[0]
+                                dt = now - t0
+                                if dt > 0:
+                                    self.speed_changed.emit(
+                                        (bytes_written_this_session - b0) / dt / 1e6
+                                    )
+                                last_speed_emit = now
 
                             # Track the on-disk size in memory instead of a
                             # getsize() syscall per chunk – same value, far
@@ -641,6 +678,11 @@ class HfDownloadDialog(QDialog):
         self.scan_worker = None  # GgufScanWorker instance
         self._shutting_down = False  # True while a cancel/close is winding down
         self._shutdown_timer = None
+        self._current_cdn = ""  # hostname of the CDN edge serving the file
+        self._current_speed = None  # recent speed in MB/s, for the label
+        self._reconnect_params = None  # pending (short_id, file, dir) spawn
+        self._reconnect_old = None  # worker being wound down before respawn
+        self._reconnect_timer = None
         self._scan_files: list[str] = []  # Dateien des laufenden Nach-Downloads-Scans
         self._scan_close_after = False  # Dialog nach Scan schliessen (Single-Download)
         self._file_list = []  # Current file list from HF API
@@ -711,8 +753,14 @@ class HfDownloadDialog(QDialog):
         self.size_label.setStyleSheet("color: #4fc3f7; font-size: 10pt; font-weight: bold;")
         self.size_label.setVisible(False)
 
+        # CDN edge + live speed – shown while a download is running
+        self.cdn_speed_label = QLabel("")
+        self.cdn_speed_label.setStyleSheet("color: #999; font-size: 9pt;")
+        self.cdn_speed_label.setVisible(False)
+
         progress_layout.addWidget(self.progress_bar, stretch=1)
         progress_layout.addWidget(self.size_label)
+        progress_layout.addWidget(self.cdn_speed_label)
         layout.addLayout(progress_layout)
 
         # --- Status label ---
@@ -752,6 +800,16 @@ class HfDownloadDialog(QDialog):
         self.batch_btn.setToolTip(gettext("tooltip_download_all"))
         self.batch_btn.clicked.connect(self._start_batch_download)
 
+        # Reconnect: restarts the current download from its .partial file.
+        # A fresh connection gets a fresh CDN redirect from HF, which often
+        # lands on a different – usually faster – edge. Visible only while a
+        # single-file download is running.
+        self.reconnect_btn = QPushButton(gettext("btn_reconnect"))
+        self.reconnect_btn.setToolTip(gettext("tooltip_reconnect"))
+        self.reconnect_btn.setMinimumHeight(36)
+        self.reconnect_btn.setVisible(False)
+        self.reconnect_btn.clicked.connect(self._reconnect_download)
+
         close_btn = QPushButton(gettext("btn_cancel"))
         close_btn.setMinimumHeight(36)
         close_btn.clicked.connect(self.reject)
@@ -759,6 +817,7 @@ class HfDownloadDialog(QDialog):
         btn_layout.addStretch()
         btn_layout.addWidget(self.batch_btn)
         btn_layout.addWidget(self.download_btn)
+        btn_layout.addWidget(self.reconnect_btn)
         btn_layout.addWidget(close_btn)
         layout.addLayout(btn_layout)
 
@@ -1121,9 +1180,14 @@ class HfDownloadDialog(QDialog):
             self._on_size_changed(file_path, real_size)
 
         self.status_label.setText(gettext("msg_downloading"))
+        self._spawn_download_worker(short_id, file_path, target_dir)
 
-        # --- Create and start the worker ----------------------------------
+    def _spawn_download_worker(self, short_id: str, file_path: str, target_dir: str):
+        """Create, wire up and start a download worker.
 
+        The worker resumes from an existing .partial file, so this is also
+        the re-entry point for _reconnect_download().
+        """
         if self.worker is not None and self.worker.isRunning():
             # Never QThread.terminate() – cancel cooperatively and keep the
             # old worker alive until it has finished on its own.
@@ -1133,11 +1197,93 @@ class HfDownloadDialog(QDialog):
         self.worker = HfDownloadWorker(short_id, file_path, target_dir)
         self.worker.size_changed.connect(self._on_size_changed)
         self.worker.progress_percent.connect(self.progress_bar.setValue)
+        self.worker.cdn_changed.connect(self._on_cdn_changed)
+        self.worker.speed_changed.connect(self._on_speed_changed)
         self.worker.finished_signal.connect(self._on_download_finished)
+
+        # Fresh display state for the new connection
+        self._current_cdn = ""
+        self._current_speed = None
+        self.cdn_speed_label.setVisible(False)
+
         # Show progress bar during download
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 100)
+        self.reconnect_btn.setVisible(True)
         self.worker.start()
+
+    def _reconnect_download(self):
+        """Restart the running download from its .partial file.
+
+        A fresh connection gets a fresh CDN redirect from Hugging Face,
+        which often lands on a different – usually faster – edge than the
+        current one. This is a plain Range-resume against the official
+        endpoint (the same thing browsers and standard download managers
+        do), so it stays within HF's ToS: no signed-URL scraping, no
+        third-party mirrors, no parallel chunk abuse.
+
+        The replacement worker is spawned only after the old one has truly
+        stopped: spawning earlier would race the old worker's final
+        in-flight write against the new worker's resume offset and could
+        corrupt the .partial file. A polling timer waits for the stop –
+        connecting to QThread.finished would race the other way (the worker
+        can finish before the connection exists, and the emission is lost).
+        """
+        if self.worker is None or not self.worker.isRunning():
+            return
+        short_id = self.worker.short_id
+        file_path = self.worker.file_path
+        target_dir = self.worker.target_dir
+
+        old = self.worker
+        self.worker = None
+        self._reconnect_params = (short_id, file_path, target_dir)
+        self._reconnect_old = old
+        self.status_label.setText(gettext("msg_reconnecting"))
+
+        # Cancel quietly: detach disconnects the old worker's signals first,
+        # so its "cancelled" outcome cannot pop an error or touch the UI.
+        self._detach_worker(old)
+
+        if self._reconnect_timer is None:
+            self._reconnect_timer = QTimer(self)
+            self._reconnect_timer.setInterval(100)
+            self._reconnect_timer.timeout.connect(self._check_reconnect)
+        self._reconnect_timer.start()
+
+    def _check_reconnect(self):
+        """Spawn the replacement download once the old worker has stopped."""
+        if self._reconnect_params is None or self._shutting_down:
+            if self._reconnect_timer is not None:
+                self._reconnect_timer.stop()
+            self._reconnect_old = None
+            return
+        old = self._reconnect_old
+        if old is not None and old.isRunning():
+            return  # old worker still winding down
+        if self._reconnect_timer is not None:
+            self._reconnect_timer.stop()
+        self._reconnect_old = None
+        params = self._reconnect_params
+        self._reconnect_params = None
+        self._spawn_download_worker(*params)
+
+    def _on_cdn_changed(self, host: str):
+        self._current_cdn = host
+        self._update_cdn_speed_label()
+
+    def _on_speed_changed(self, mbs: float):
+        self._current_speed = mbs
+        self._update_cdn_speed_label()
+
+    def _update_cdn_speed_label(self):
+        parts = []
+        if self._current_speed is not None:
+            parts.append(f"{self._current_speed:.1f} MB/s")
+        if self._current_cdn:
+            parts.append(f"CDN: {self._current_cdn}")
+        self.cdn_speed_label.setText(" · ".join(parts))
+        self.cdn_speed_label.setVisible(bool(parts))
 
     def _start_batch_download(self):
         """Start downloading all .gguf files of the current listing."""
@@ -1345,6 +1491,9 @@ class HfDownloadDialog(QDialog):
         """Handle download completion."""
         if self._shutting_down:
             return  # user cancelled – no error popup, dialog is closing
+        # Download (or its reconnect chain) ended – hide the live indicators
+        self.reconnect_btn.setVisible(False)
+        self.cdn_speed_label.setVisible(False)
         # Set final progress bar state
         self.progress_bar.setValue(100 if success else 0)
         # Ensure size label is visible
@@ -1500,9 +1649,14 @@ class HfDownloadDialog(QDialog):
         # and shows a status instead of freezing on worker.wait().
         self._shutting_down = True
         self._shutdown_started = time.monotonic()
+        self._reconnect_params = None  # abort a pending reconnect spawn
+        if self._reconnect_timer is not None:
+            self._reconnect_timer.stop()
+        self._reconnect_old = None
         self.status_label.setText(gettext("msg_download_cancel_requested"))
         self.download_btn.setEnabled(False)
         self.batch_btn.setEnabled(False)
+        self.reconnect_btn.setEnabled(False)
 
         if self._shutdown_timer is None:
             self._shutdown_timer = QTimer(self)
@@ -1522,6 +1676,7 @@ class HfDownloadDialog(QDialog):
         except Exception:
             pass
         for sig_name in ("size_changed", "progress_percent", "finished_signal",
+                         "cdn_changed", "speed_changed",
                          "file_started", "progress", "file_done",
                          "files_ready", "error_occurred"):
             sig = getattr(worker, sig_name, None)
