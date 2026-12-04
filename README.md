@@ -152,8 +152,11 @@ started server is left running.
 
 Run the portable process tests with
 `.venv/bin/python -m unittest test_process_portability -v`.
-With `llama-server` on PATH, `.venv/bin/python test_macos_smoke.py` also checks
+With `llama-server` on PATH, `.venv/bin/python test_smoke.py` also checks
 GUI initialization and the native server invocation using temporary settings.
+The smoke test is headless (offscreen) and platform-neutral; it is not a
+full macOS verification — that would need a manual run with a small GGUF
+model on a Mac.
 
 ## File Structure
 
