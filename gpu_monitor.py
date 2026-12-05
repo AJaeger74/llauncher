@@ -48,6 +48,9 @@ class GPUMonitor(QThread):
             slots = json.loads(result.stdout)
             if not slots or not isinstance(slots, list):
                 return None
+            # Verarbeitungsstatus über ALLE Slots erheben (-np > 1): ein
+            # einziger laufender Slot reicht für den Status "Running".
+            any_processing = any(bool(s.get("is_processing", False)) for s in slots)
             # Use first slot (even if idle) — always show context info when server is up
             slot = slots[0]
             ctx = slot.get("n_ctx", 0)
@@ -75,6 +78,7 @@ class GPUMonitor(QThread):
                 "speculative": spec,
                 "spec_type": spec_type,
                 "is_processing": is_processing,
+                "any_processing": any_processing,
             }
         except Exception:
             return None

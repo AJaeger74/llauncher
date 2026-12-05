@@ -918,8 +918,39 @@ class llauncher(QMainWindow):
         except Exception:
             return 0.0
 
+    def update_status_from_slots(self, slots: dict) -> None:
+        """Live-Idle/Running-Status aus der /slots-API (GPUMonitor-Poll).
+
+        Log-Marker allein sind nicht zuverlässig: "n_gen =" erscheint erst
+        ab ~100 Token, "prompt processing, n_tokens" erst ab 3 s Prefill —
+        kurze Requests liefern auf INFO-Level keinen Start-Marker, und der
+        Status bliebe fälschlich auf Idle. /slots.is_processing ist
+        build-unabhängig und deckt jeden Request ab.
+
+        Greift nur, wenn der eigene Server geladen ist (_server_ready) und
+        kein Benchmark läuft — sonst würden Start-/Stop-Status überschrieben.
+        """
+        if not getattr(self, '_server_ready', False):
+            return
+        if getattr(self, 'benchmark_running', False):
+            return
+        processing = bool(slots.get("any_processing", slots.get("is_processing", False)))
+        if processing:
+            self.status_label.setText(gettext("status_running"))
+            self.status_label.setStyleSheet("color: green; font-weight: bold;")
+            self._was_idle = False
+        else:
+            self.status_label.setText(gettext("status_idle"))
+            self.status_label.setStyleSheet("color: green; font-weight: bold;")
+            self._was_idle = True
+
     def update_gpu_display(self, data: dict) -> None:
         """Update the GPU stats label with current data + VRAM estimation."""
+        # Live-Idle/Running aus /slots — auch ohne NVIDIA-Telemetrie relevant
+        # (Slots-Updates können ohne total_mb eintreffen, z.B. macOS).
+        slots_data = data.get("slots")
+        if slots_data:
+            self.update_status_from_slots(slots_data)
         if "total_mb" not in data:
             return  # Slot/API updates can arrive without NVIDIA telemetry.
         power_str = f"{data.get('power_draw', 0.0):.1f}W" if data.get("power_draw") else "--W"
@@ -1645,14 +1676,16 @@ class llauncher(QMainWindow):
             if not stopped:
 
                 self.status_label.setText(gettext("status_failed"))
+                self._server_ready = False
                 self.status_label.setStyleSheet("color: red; font-weight: bold;")
                 self.start_stop_btn.setText(gettext("btn_start"))
                 self.start_stop_btn.setObjectName("")
             else:
                 self.external_runner_pid = None
                 self.external_runner_args = None
-                
+
                 self.status_label.setText(gettext("status_stopped"))
+                self._server_ready = False
                 self.status_label.setStyleSheet("")
                 self.start_stop_btn.setText(gettext("btn_start"))
                 self.start_stop_btn.setObjectName("")
@@ -1669,6 +1702,7 @@ class llauncher(QMainWindow):
             stopped = self.runner.terminate_process()
             if not stopped or not self.runner.wait(3000):
                 self.status_label.setText(gettext("status_failed"))
+                self._server_ready = False
                 self.debug_text.append("Could not stop llama-server; process remains attached.")
                 return
             
@@ -1682,6 +1716,7 @@ class llauncher(QMainWindow):
             
             # Status nach erfolgreichem Stopp auf "Gestoppt" setzen, Button zurücksetzen
             self.status_label.setText(gettext("status_stopped"))
+            self._server_ready = False
             self.status_label.setStyleSheet("")  # CSS reset
             self.start_stop_btn.setText(gettext("btn_start"))
             self.start_stop_btn.setObjectName("")
@@ -1695,6 +1730,9 @@ class llauncher(QMainWindow):
             self.start_stop_btn.setObjectName("StartButton")
             self.status_label.setText(gettext("status_loading_model"))
             self.status_label.setStyleSheet("color: orange; font-weight: bold;")
+            # /slots-Statuslogik (update_status_from_slots) erst wieder
+            # aktivieren, wenn das Load-Signal im Output erscheint.
+            self._server_ready = False
 
             # Launch Commands aus config.json laden (Quelle der Wahrheit)
             try:
@@ -1825,6 +1863,7 @@ class llauncher(QMainWindow):
                     return
                 print(f"[DEBUG on_process_finished] Exit code: {exit_code}")
                 if exit_code != 0:
+                    self._server_ready = False
                     sys.stderr.write(f"[llauncher] Process exited with code {exit_code}\n")
                     sys.stderr.write(f"[llauncher] Command: {args_str}\n\n")
                     sys.stderr.flush()
@@ -1918,6 +1957,11 @@ class llauncher(QMainWindow):
                     _line_already_logged = True
                     self._finish_cmd = None
                     self._run_launch_cmd("launch_cmd_finish", getattr(self, '_finish_cmd_text', ''))
+
+                # Load-Signal: Server bereit — ab jetzt darf die /slots-Polling-
+                # Logik (update_status_from_slots) Running/Idle übernehmen.
+                if "listening on http://" in line or "all slots are idle" in line:
+                    self._server_ready = True
 
                 # Status: Idle/Running nur über verlässliche Marker.
                 #

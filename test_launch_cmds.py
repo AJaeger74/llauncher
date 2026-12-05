@@ -296,6 +296,30 @@ def main():
             dialog_exec.assert_not_called()
         print("T6 OK: intentional forced stop does not restart")
 
+        # ── T7: /slots-Statuslogik (update_status_from_slots) ─────────────
+        # Kurze Requests liefern keine Log-Start-Marker — Running/Idle muss
+        # daher aus /slots.is_processing kommen. Guards: _server_ready und
+        # benchmark_running müssen eingreifen.
+        win._server_ready = True
+        win.benchmark_running = False
+        win.update_status_from_slots({"any_processing": True})
+        assert win.status_label.text() == _tr("status_running"), win.status_label.text()
+        win.update_status_from_slots({"any_processing": False})
+        assert win.status_label.text() == _tr("status_idle"), win.status_label.text()
+        # Fallback auf Einzel-Slot-Feld (alt):
+        win.update_status_from_slots({"is_processing": True})
+        assert win.status_label.text() == _tr("status_running"), win.status_label.text()
+        # Benchmark-Lauf: Statuslogik darf nicht eingreifen
+        win.benchmark_running = True
+        win.update_status_from_slots({"any_processing": False})
+        assert win.status_label.text() == _tr("status_running"), "Benchmark-Guard fehlgeschlagen"
+        # Server nicht bereit (Start-/Stop-Fluss): auch nicht eingreifen
+        win.benchmark_running = False
+        win._server_ready = False
+        win.update_status_from_slots({"any_processing": False})
+        assert win.status_label.text() == _tr("status_running"), "_server_ready-Guard fehlgeschlagen"
+        print("T7 OK: /slots-Statuslogik (Running/Idle + Guards)")
+
         print("\nALLE TESTS OK")
     finally:
         restore_config()
