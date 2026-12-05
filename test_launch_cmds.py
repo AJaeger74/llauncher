@@ -54,6 +54,17 @@ def main():
         echo "compute_type: CPU"
         echo "load_model: model loaded in 0.5s"
         echo "srv  listening on http://127.0.0.1:8080"
+        # Simulierter Request: Verarbeitungszeilen, dann Timing-Burst,
+        # der mit "total time =" endet (Ende-Marker wie bei echtem Server).
+        sleep 0.5
+        echo "slot 0 : prompt processing, n_tokens =    100, progress = 0.50, t = 1.00 s / 100.00 tokens per second"
+        sleep 0.3
+        echo "slot 0 : n_gen =    150, tg =  12.00 t/s, tg_3s =  12.00 t/s"
+        sleep 0.3
+        echo "slot 0 : prompt eval time =    1000.00 ms /    100 tokens (   10.00 ms per token,   100.00 tokens per second)"
+        echo "slot 0 :        eval time =    2000.00 ms /    150 tokens (   13.33 ms per token,    75.00 tokens per second)"
+        echo "slot 0 :      total time =    3000.00 ms /    250 tokens"
+        echo "slot 0 : graphs reused =        10"
         # auf SIGINT/SIGTERM warten, dann clean exit 0
         trap 'exit 0' INT TERM
         while :; do sleep 0.2; done
@@ -196,7 +207,24 @@ def main():
             app.processEvents(); time.sleep(0.05)
         assert win.status_label.text() != loading_txt, \
             f"Status hängt auf '{loading_txt}' nach launch_cmd_finish"
-        print("T2 OK:", seq, "(finish nach load-Signal, Status nicht blockiert)")
+
+        # Regression 2: Request-Simulation im Dummy — Status muss während der
+        # Verarbeitung auf "Running" gehen und nach dem Timing-Burst
+        # ("total time =") wieder auf "Idle". Früher hing er auf Running,
+        # weil "all slots are idle" in neuen llama.cpp-Builds nur noch
+        # TRACE-Level ist und die alte Regel "jede Zeile → Running" gab.
+        seen_running = False
+        t0 = time.time()
+        while "total time =" not in win.debug_text.toPlainText() and time.time() - t0 < 15:
+            if win.status_label.text() == _tr("status_running"):
+                seen_running = True
+            app.processEvents(); time.sleep(0.05)
+        for _ in range(20):
+            app.processEvents(); time.sleep(0.05)
+        assert seen_running, "Status war während des simulierten Requests nie 'Running'"
+        assert win.status_label.text() == _tr("status_idle"), \
+            f"Status nach Request-Ende: '{win.status_label.text()}' (erwartet Idle)"
+        print("T2 OK:", seq, "(finish nach load-Signal, Running→Idle-Zyklus OK)")
         stop_and_cleanup()
 
         # ── T3: pre exit 1 → Warnung, Modell startet trotzdem, finish läuft ─
