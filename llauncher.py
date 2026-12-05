@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, suggest_ngl, get_vbr_degradation_info
+from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info
 from help_parser import parse_cache_type_options
 from storage import (
     load_config, save_config, load_presets, save_presets,
@@ -1266,80 +1266,6 @@ class llauncher(QMainWindow):
             return {"used_tokens": prompt + decoded}
         except Exception:
             return None
-
-    def _auto_adjust_ngl(self, info: dict) -> None:
-        """Auto-adjust -ngl if current settings would exceed available VRAM.
-
-        Only fires during model selection — NOT during preset load or process-args load.
-        If the user is explicitly setting values, respect their choice.
-
-        Sets the ngl slider to the optimal value computed by suggest_ngl().
-        Deselects the "all" checkbox if the full model doesn't fit.
-        """
-        # Skip if loading preset or running args — user is explicitly setting values
-        if getattr(self, 'loading_preset', False) or getattr(self, 'loading_running_args', False):
-            return
-
-        # Need GPU info
-        gpu = read_gpu_vram()
-        if gpu is None:
-            return
-
-        free_mb = gpu["free_mb"]
-        params = self._read_vram_params()
-
-        # Only act if user wants GPU layers (ngl > 0 or checkbox "all")
-        current_ngl = params["ngl"]
-        if current_ngl == 0:
-            return  # CPU mode — no adjustment needed
-
-        # Calculate suggested ngl
-        suggested = suggest_ngl(
-            model_info=info,
-            ctx_size=params["ctx_size"],
-            np_slots=params["np_slots"],
-            cache_type_k=params["cache_type_k"],
-            cache_type_v=params["cache_type_v"],
-            mmproj_size=params["mmproj_size"],
-            free_vram_mb=free_mb,
-        )
-
-        # If suggestion matches current setting, nothing to do
-        # current_ngl == -1 (all) and suggested == -1 → match
-        # current_ngl == N and suggested == N → match
-        if suggested == current_ngl:
-            return
-
-        # Apply the suggested value to the UI
-        ngl_slider = self.param_sliders.get("-ngl", {})
-        if not ngl_slider:
-            return
-
-        slider = ngl_slider.get("slider")
-        if not slider:
-            return
-
-        if suggested == -1:
-            # Full model fits — set "all" checkbox
-            slider.setValue(0)
-            if hasattr(self, "ngl_all_checkbox"):
-                self.ngl_all_checkbox.setChecked(True)
-            self.debug_text.append(f"  ┃ ℹ Auto: -ngl=all (vollständiges Modell passt in VRAM)")
-        elif suggested == 0:
-            # Not enough VRAM even for partial — warn
-            if hasattr(self, "ngl_all_checkbox"):
-                self.ngl_all_checkbox.setChecked(False)
-            slider.setValue(0)
-            self.debug_text.append(f"  ┃ ⚠ Auto: -ngl=0 (VRAM zu klein — CPU-Modus empfohlen)")
-        else:
-            # Partial offload — set slider to suggested value
-            if hasattr(self, "ngl_all_checkbox"):
-                self.ngl_all_checkbox.setChecked(False)
-            slider.setValue(suggested)
-            self.debug_text.append(f"  ┃ ℹ Auto: -ngl={suggested} (optimiert für verfügbare VRAM)")
-
-        # Re-display VRAM estimate with the new ngl value
-        self._display_vram_estimate(info)
 
     def _display_vram_estimate(self, info: dict):
         """Display VRAM estimation in debug output (on model selection).

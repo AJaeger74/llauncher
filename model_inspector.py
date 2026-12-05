@@ -13,7 +13,6 @@ from gguf_utils import (
     get_binary_path,
     read_gpu_vram,
     estimate_vram,
-    suggest_ngl,
 )
 
 
