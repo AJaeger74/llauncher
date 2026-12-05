@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from gguf_utils import get_cpu_count, read_gguf_context_length, get_model_info, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, suggest_ngl, get_vbr_degradation_info
+from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, suggest_ngl, get_vbr_degradation_info
 from help_parser import parse_cache_type_options
 from storage import (
     load_config, save_config, load_presets, save_presets,
@@ -880,105 +880,6 @@ class llauncher(QMainWindow):
                 model_name = model_name.split('(')[0].strip()
         
         on_model_selected(self, model_name)
-
-    def on_model_selected(self, name: str):
-        model_path = (Path(self.model_directory) / name).resolve()
-        self.selected_model = str(model_path)
-        
-        # Debug Output: Modell-Informationen anzeigen
-        if model_path.exists() and model_path.is_file():
-            try:
-                info = get_model_info(str(model_path))
-                
-                # Strip leading/trailing whitespace/NULs from strings
-                name = (info.get('name') or '').strip('\x00 \n\r\t')
-                arch = (info.get('arch') or 'unknown').strip('\x00 ')
-                
-                 # Debug-Separator
-                self.debug_text.append("─" * 60)
-                self.debug_text.append(f"📦 {t('msg_model_selected')}: {info['filename']}")
-                self.debug_text.append("─" * 60)
-                self.debug_text.append(f"  {t('debug_model_name')}             {name or t('msg_unavailable')}")
-                self.debug_text.append(f"  {t('debug_model_architecture')}      {arch}")
-                
-                if info.get('tags'):
-                    tags_str = ", ".join(str(t) for t in info['tags'][:5])
-                    if len(info['tags']) > 5:
-                        tags_str += f" (+{len(info['tags']) - 5} more)"
-                    self.debug_text.append(f"  {t('debug_model_tags')}             {tags_str}")
-                
-                if info.get('url'):
-                    short_url = info['url'][:50] + "..." if len(info['url']) > 50 else info['url']
-                    self.debug_text.append(f"  {t('debug_model_url')}              {short_url}")
-                
-                self.debug_text.append(f"  {t('debug_model_size')}       {format_size(info['file_size'])}")
-                self.debug_text.append(f"  {t('debug_gguf_version')}     v{info['version']}")
-                self.debug_text.append(f"  {t('debug_tensor_count')}     {info['tensor_count']:,}")
-                self.debug_text.append(f"  {t('debug_context_length')}   {info['context_length'] or t('msg_not_found')}")
-                
-                if info.get('embedding_length'):
-                    self.debug_text.append(f"  {t('debug_embedding_length')}  {info['embedding_length']}")
-                if info.get('block_count'):
-                    self.debug_text.append(f"  {t('debug_block_count')}      {info['block_count']}")
-                
-                self.debug_text.append("─" * 60)
-
-                # Cache model info on window for live VRAM updates in on_param_changed()
-                self._model_info = info
-
-                # Clear mmproj on model change — it's CPU-loaded (float32), not GPU VRAM
-                # Only keep it if a corresponding mmproj exists in the model directory
-                model_dir = str(model_path).rsplit('/', 1)[0]
-                mmproj_candidates = [
-                    os.path.join(model_dir, 'mmproj-F16.gguf'),
-                    os.path.join(model_dir, 'mmproj.q4_0.gguf'),
-                    os.path.join(model_dir, 'mmproj-f16.gguf'),
-                ]
-                has_mmproj = any(os.path.exists(p) for p in mmproj_candidates)
-                mmproj_line = getattr(self, 'mmproj_line', None)
-                if not has_mmproj and mmproj_line and mmproj_line.text().strip():
-                    mmproj_line.setText("")
-
-                # VRAM estimation + auto-adjust ngl
-                self._display_vram_estimate(info)
-                self._auto_adjust_ngl(info)
-
-                self.debug_text.append("")
-                self.debug_text.append("─" * 60)
-            except Exception as e:
-                self.debug_text.append(f"⚠️ {t('msg_model_info_read_error', error=e)}")
-        
-        # ctx_size Slider Maximum aus GGUF-Datei lesen
-        if model_path.exists() and model_path.is_file():
-            ctx_length = read_gguf_context_length(str(model_path))
-            sys.stderr.write(f"[model] on_model_selected: {model_path.name}, ctx_length={ctx_length}\n")
-            # Beim Laden von Prozess-Args Slider-Wert nicht durch Maximum-Setzen clampen
-            if ctx_length and ctx_length > 0 and not getattr(self, 'loading_running_args', False):
-                slider_data = self.param_sliders["-c"]
-                slider = slider_data["slider"]
-                edit = slider_data["edit"]
-                
-                old_max = slider.maximum()
-                sys.stderr.write(f"[model] ctx_size slider: max {old_max} → {ctx_length}\n")
-                
-                # Slider Maximum setzen
-                slider.setMaximum(ctx_length)
-                
-                # Edit-Widget Breite aktualisieren für neue maximale Zahl
-                max_width = len(str(ctx_length)) * 9 + 15
-                edit.setMinimumWidth(max_width)
-                edit.setMaximumWidth(max_width)
-        
-        # Cache-Type K/V Dropdowns aktualisieren mit aktuellem Binary-Pfad
-        if hasattr(self, 'exe_combo') and hasattr(self, 'llama_cpp_path'):
-            exe_name = self.exe_combo.currentText()
-            if exe_name and exe_name.strip():
-                binary_path = str(Path(self.llama_cpp_path) / exe_name)
-                self.update_cache_type_options(binary_path)
-        
-        save_config({
-            "selected_model": str(model_path),
-        })
 
     def _get_vram_estimate_gb(self) -> float:
         """Return estimated VRAM usage in GB based on current model + params.
