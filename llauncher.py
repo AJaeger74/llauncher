@@ -1903,6 +1903,10 @@ class llauncher(QMainWindow):
                 # Nur wenn bei manuellem Start gesetzt (_finish_cmd != None).
                 # Läuft synchron (sequenziell) im Runner-Thread, damit der
                 # Output im Debug-Text vor dem Statuswechsel erscheint.
+                # NICHT mehr returnen: Die Zeile ist das einzige Load-Signal —
+                # nach dem finish muss der Status unten trotzdem auf Idle
+                # wechseln, sonst bleibt "Loading model..." stehen.
+                _line_already_logged = False
                 if getattr(self, '_finish_cmd', None) \
                         and not getattr(self, 'benchmark_running', False) \
                         and ("all slots are idle" in line or "listening on http://" in line):
@@ -1911,9 +1915,9 @@ class llauncher(QMainWindow):
                     # "listening on"-Zeile, die beim Lesen im Pipe-Puffer
                     # steckte und erst danach verarbeitet wurde.
                     self.debug_text.append(line)
+                    _line_already_logged = True
                     self._finish_cmd = None
                     self._run_launch_cmd("launch_cmd_finish", getattr(self, '_finish_cmd_text', ''))
-                    return
 
                 if "all slots are idle" in line and not getattr(self, 'benchmark_running', False):
                     self.status_label.setText(gettext("status_idle"))
@@ -1942,8 +1946,9 @@ class llauncher(QMainWindow):
                 # Model-load error detection: "error loading model" / "failed to load model"
                 if "error loading model" in line or "failed to load model" in line:
                     self._model_load_error = True
-                
-                self.debug_text.append(line)
+
+                if not _line_already_logged:
+                    self.debug_text.append(line)
             
             # Pre-flight: --slot-save-path Verzeichnis prüfen und erstellen
             slot_path = None

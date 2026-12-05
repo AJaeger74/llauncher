@@ -186,7 +186,17 @@ def main():
         pos_finish = dt.find("[launch_cmd:finish]")
         assert pos_listen != -1 and pos_finish != -1, (pos_listen, pos_finish)
         assert pos_finish > pos_listen, f"finish vor load-Signal: listen@{pos_listen}, finish@{pos_finish}"
-        print("T2 OK:", seq, "(finish nach load-Signal)")
+        # Regression: Status darf nicht auf "Loading model..." hängen bleiben,
+        # nur weil launch_cmd_finish konfiguriert ist (früher: return im
+        # on_output-Zweig übersprang den Idle-Statuswechsel).
+        from i18n import gettext as _tr
+        loading_txt = _tr("status_loading_model")
+        t0 = time.time()
+        while win.status_label.text() == loading_txt and time.time() - t0 < 10:
+            app.processEvents(); time.sleep(0.05)
+        assert win.status_label.text() != loading_txt, \
+            f"Status hängt auf '{loading_txt}' nach launch_cmd_finish"
+        print("T2 OK:", seq, "(finish nach load-Signal, Status nicht blockiert)")
         stop_and_cleanup()
 
         # ── T3: pre exit 1 → Warnung, Modell startet trotzdem, finish läuft ─
