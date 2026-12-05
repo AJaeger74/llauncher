@@ -526,4 +526,8 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
     external_only = {k: v for k, v in normalized_args.items()
                      if k not in excluded_keys}
 
+    # -n (Max Tokens) Maximum an das (ggf. angehobene) -c Maximum koppeln
+    from float_slider_sync import sync_max_tokens_limit
+    sync_max_tokens_limit(window)
+
     return external_only, model_path, exe_path, pid_found

@@ -216,3 +216,36 @@ def _create_slider_row(param_key, config, multiplier):
     param_sliders_dict = {"slider": slider, "edit": value_edit}
     
     return row_widget, param_sliders_dict
+
+
+def sync_max_tokens_limit(window):
+    """Koppelt das Maximum des -n (Max Tokens) Sliders an das Maximum des
+    -c (Context Size) Sliders.
+
+    Der statische Cap aus params.py (8192) ist nur der Startwert — die
+    eigentliche Grenze ist die Kontextgröße. Nach jedem Anheben des -c
+    Maximums (Modell-Auswahl, Preset-Load, laufende Prozess-Args) aufrufen,
+    damit -n bis zur gesamten Context Size reichen kann und spätere
+    setValue()-Aufrufe nicht gegen den alten Cap clamping.
+    """
+    param_sliders = getattr(window, 'param_sliders', None)
+    if not param_sliders:
+        return
+    c_data = param_sliders.get("-c")
+    n_data = param_sliders.get("-n")
+    if not isinstance(c_data, dict) or not isinstance(n_data, dict):
+        return
+    c_slider = c_data.get("slider")
+    n_slider = n_data.get("slider")
+    if c_slider is None or n_slider is None:
+        return
+    ctx_max = c_slider.maximum()
+    if ctx_max > 0 and n_slider.maximum() != ctx_max:
+        n_slider.setMaximum(ctx_max)
+        # Edit-Feldbreite an die neue Max-Zahl anpassen (gleiche Formel
+        # wie bei den -c Maximum-Updates)
+        n_edit = n_data.get("edit")
+        if n_edit is not None:
+            max_width = len(str(ctx_max)) * 9 + 15
+            n_edit.setMinimumWidth(max_width)
+            n_edit.setMaximumWidth(max_width)

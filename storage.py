@@ -358,6 +358,11 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                     edit.setMinimumWidth(max_width)
                     edit.setMaximumWidth(max_width)
 
+    # -n (Max Tokens) Maximum an das (soeben erhobene) -c Maximum koppeln,
+    # damit Preset-Werte für -n nicht gegen den alten 8192-Cap clamping
+    from float_slider_sync import sync_max_tokens_limit
+    sync_max_tokens_limit(window)
+
     # Parameter-Slider setzen (NACH Maximum-Update für -c, damit Werte nicht geclampt werden)
     for param_key, value in preset.get("params", {}).items():
         # benchmark_file_path NICHT überschreiben (rein user-spezifisch)

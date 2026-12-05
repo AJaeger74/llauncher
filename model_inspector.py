@@ -318,3 +318,8 @@ def on_model_selected(window, model_name: str) -> None:
                 max_width = len(str(ctx_length)) * 9 + 15
                 edit.setMinimumWidth(max_width)
                 edit.setMaximumWidth(max_width)
+
+            # -n (Max Tokens) Maximum an die Context-Größe koppeln — der
+            # statische 8192-Cap aus params.py soll hier nicht greifen
+            from float_slider_sync import sync_max_tokens_limit
+            sync_max_tokens_limit(window)
