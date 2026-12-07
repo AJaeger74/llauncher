@@ -237,6 +237,26 @@ class HTTPBenchmarkRunner(QThread):
             
         return cleaned
 
+    def _get_reasoning_effort(self) -> str:
+        """Get reasoning effort for Basalt models.
+        
+        Basalt requires explicit reasoning effort specification in queries.
+        Maximum reasoning ("max") is requested for benchmarks to match API performance.
+        
+        Valid Basalt values: none, low, medium, high, xhigh, max, maximum
+        """
+        # Check if model path indicates Basalt
+        if self.model_path and str(self.model_path).lower().endswith('.basalt'):
+            # Request maximum reasoning for Basalt benchmarks
+            return "max"
+        
+        # For llama.cpp models, no reasoning effort needed (default behavior)
+        return None
+    
+    def _is_basalt_model(self) -> bool:
+        """Check if the current model is a Basalt model."""
+        return bool(self.model_path and str(self.model_path).lower().endswith('.basalt'))
+    
     def run(self):
         self.output_signal.emit(f"DEBUG: run() started!\n")
         
@@ -268,13 +288,36 @@ class HTTPBenchmarkRunner(QThread):
                         host = '127.0.0.1' if h in ('0.0.0.0', '::', '*') else h
             except (psutil.Error, OSError, ValueError):
                 pass
-        url = f"http://{host}:{port}{self.SERVER_PATH}"
+        # Basalt requires /v1/chat/completions for reasoning support
+        # (/v1/completions explicitly has "no thinking")
+        if self._is_basalt_model():
+            path = "/v1/chat/completions"
+        else:
+            path = self.SERVER_PATH
+        url = f"http://{host}:{port}{path}"
         
-        data = {
-            "prompt": self.prompt,
-            "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
-            "stream": self.streaming,
-        }
+        if self._is_basalt_model():
+            # Basalt: Use chat completions format with reasoning_effort
+            # The /v1/completions endpoint doesn't support thinking/reasoning
+            data = {
+                "messages": [{"role": "user", "content": self.prompt}],
+                "reasoning_effort": self._get_reasoning_effort(),
+                "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
+                "stream": self.streaming,
+            }
+            # Sampling from the benchmark config — without these the server
+            # falls back to its defaults and results drift from the API.
+            if self.benchmark_cfg.get("temperature") is not None:
+                data["temperature"] = self.benchmark_cfg["temperature"]
+            if self.benchmark_cfg.get("top_p") is not None:
+                data["top_p"] = self.benchmark_cfg["top_p"]
+        else:
+            # llama.cpp: Use completions format (no reasoning needed)
+            data = {
+                "prompt": self.prompt,
+                "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
+                "stream": self.streaming,
+            }
         
         # Reset metrics for this benchmark run
         self._metrics: dict = {
@@ -330,7 +373,17 @@ class HTTPBenchmarkRunner(QThread):
             total_time = time.time() - start_time
             
             if 'choices' in result and len(result['choices']) > 0:
-                text = result['choices'][0].get('text', '')
+                choice = result['choices'][0]
+                if self._is_basalt_model():
+                    # Basalt /v1/chat/completions: answer in message.content,
+                    # thinking separately in message.reasoning_content — there
+                    # is no 'text' field (that is the /v1/completions format).
+                    msg = choice.get('message') or {}
+                    text = msg.get('content') or ''
+                    reasoning = msg.get('reasoning_content') or ''
+                else:
+                    text = choice.get('text', '')
+                    reasoning = ''
                 cleaned_text = self._clean_text_for_display(text)
                 
                 # Server-reported timing from llama.cpp's usage field
@@ -339,6 +392,16 @@ class HTTPBenchmarkRunner(QThread):
                 # Try to get timing from JSON response first (llama.cpp may or may not send it)
                 prompt_eval_ms = usage.get('prompt_eval_time', 0)
                 eval_ms = usage.get('eval_time', 0)
+                
+                # Basalt sends no eval_time in usage, but a llama.cpp-style
+                # `timings` block with exact generation/prefill times.
+                # predicted_n counts reasoning+answer tokens — the same set
+                # as usage.completion_tokens, so TPS stays consistent.
+                timings = result.get('timings') or {}
+                if not eval_ms and timings.get('predicted_ms'):
+                    eval_ms = float(timings['predicted_ms'])
+                if not prompt_eval_ms and timings.get('prompt_ms'):
+                    prompt_eval_ms = float(timings['prompt_ms'])
                 
                 # Determine token count source for logging and metrics
                 # First calculate completion_tokens from usage data
@@ -418,6 +481,8 @@ class HTTPBenchmarkRunner(QThread):
                     tps_total = total_tokens_int / total_time
                     self.output_signal.emit(f"✓ Total time:         {total_time:.3f}s / {total_tokens_int} tokens ({avg_time:.2f} ms/token, {tps_total:.2f} TPS)\n")
                 
+                if reasoning:
+                    self.output_signal.emit(f"\n[REASONING]\n{reasoning}\n")
                 self.output_signal.emit(cleaned_text)
                 # Ensure numeric types before emitting signal
                 self.finished_signal.emit(float(tps), int(completion_tokens))
@@ -472,6 +537,8 @@ class HTTPBenchmarkRunner(QThread):
             data_line = None  # Track last parsed JSON line for [DONE] detection
             last_chunk_elapsed = None  # elapsed time of the last text chunk
             stream_usage = None  # server usage block from the final chunk
+            stream_timings = None  # Basalt: llama.cpp-style timings on the final chunk
+            reasoning_started = False  # [REASONING] header emitted once
             
             while True:
                 if self._cancelled:
@@ -528,19 +595,33 @@ class HTTPBenchmarkRunner(QThread):
                         chunk_usage = json_data.get('usage')
                         if chunk_usage:
                             stream_usage = chunk_usage
+                        chunk_timings = json_data.get('timings')
+                        if chunk_timings:
+                            stream_timings = chunk_timings
                         
-                        text = json_data.get('choices', [{}])[0].get('text', '')
+                        choice = (json_data.get('choices') or [{}])[0]
+                        if self._is_basalt_model():
+                            # Basalt streams chat deltas: content = answer,
+                            # reasoning_content = thinking. No 'text' field.
+                            delta = choice.get('delta') or {}
+                            text = delta.get('content') or ''
+                            reasoning = delta.get('reasoning_content') or ''
+                        else:
+                            text = choice.get('text', '')
+                            reasoning = ''
                         
-                        if text:
-                            # Generation window: first -> last text chunk.
+                        if text or reasoning:
+                            # Generation window: first -> last generated chunk.
+                            # Reasoning deltas count as generation activity.
                             now_elapsed = time.time() - request_start
                             if first_token_time is None:
                                 first_token_time = now_elapsed  # prefill/TTFT ended
                             last_chunk_elapsed = now_elapsed
                             
                             # Accumulate full response text to count tokens correctly at the end
-                            self._stream_buffer += text
+                            self._stream_buffer += text + reasoning
                             cleaned = self._clean_text_for_display(text)
+                            cleaned_reasoning = self._clean_text_for_display(reasoning)
                             
                             # Update token count for progress bar (4 chars ≈ 1 token)
                             estimated_tokens = len(self._stream_buffer) // 4
@@ -552,6 +633,11 @@ class HTTPBenchmarkRunner(QThread):
                                 last_token_time = now
                             
                             # Emit cleaned chunks for live viewing
+                            if reasoning and not reasoning_started:
+                                self.output_signal.emit("\n[REASONING]\n")
+                                reasoning_started = True
+                            if cleaned_reasoning:
+                                self.output_signal.emit(cleaned_reasoning)
                             if cleaned:
                                 self.output_signal.emit(cleaned)
                     except json.JSONDecodeError:
@@ -603,6 +689,19 @@ class HTTPBenchmarkRunner(QThread):
                         generation_time = server_eval_s
                         tps = token_count / generation_time if generation_time > 0 else 0
             
+            # Basalt sends no eval_time in usage, but the final chunk carries a
+            # llama.cpp-style `timings` block with exact generation/prefill
+            # times — more accurate than the first->last chunk window.
+            if stream_timings and not (stream_usage and stream_usage.get('eval_time')):
+                if stream_timings.get('predicted_ms'):
+                    server_eval_s = float(stream_timings['predicted_ms']) / 1000
+                    if server_eval_s > 0:
+                        self._metrics["eval_time"] = server_eval_s
+                        generation_time = server_eval_s
+                        tps = token_count / generation_time if generation_time > 0 else 0
+                if stream_timings.get('prompt_ms') and not (stream_usage and stream_usage.get('prompt_eval_time')):
+                    self._metrics["prompt_eval_time"] = float(stream_timings['prompt_ms']) / 1000
+            
             # Update metrics
             self._metrics.update({
                 "preload_time": first_token_time,
@@ -611,6 +710,16 @@ class HTTPBenchmarkRunner(QThread):
                 "completion_tokens": token_count,
                 "total_tokens": (self._metrics["prefill_tokens"] or 0) + token_count,
             })
+            
+                        # Emit output JSON with total_tokens and prefill_tokens for Basalt mode
+            output_json = {
+                "total_tokens": self._metrics.get("total_tokens", 0),
+                "prefill_tokens": self._metrics.get("prefill_tokens", 0),
+                "completion_tokens": self._metrics.get("completion_tokens", 0),
+                "generation_time": self._metrics.get("generation_time", 0),
+                "tps": tps
+            }
+            self.output_signal.emit(f"\n[OUTPUT JSON]\n{json.dumps(output_json, indent=2)}\n")
             
             self.status_signal.emit(f"Completed: {token_count} tokens, TPS: {tps:.2f}")
             # Ensure numeric types before emitting signal
