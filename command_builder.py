@@ -269,65 +269,84 @@ def get_current_args(window) -> list:
     return args
 
 
+def _split_quoted_segments(line: str) -> list:
+    """Split one line into whitespace-separated segments, respecting quotes.
+
+    Quote characters are PRESERVED in the segments (only used for grouping),
+    so inner quotes of unquoted JSON like ``{"a":"b"}`` survive intact and
+    backslashes are never eaten (unlike shlex). Quoted sections never split
+    on whitespace: ``'{"think": false}'`` stays ONE segment.
+    """
+    segments = []
+    current = []
+    quote = None  # active quote character (' or ") or None
+    for ch in line:
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+            current.append(ch)
+        elif ch.isspace():
+            if current:
+                segments.append(''.join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        segments.append(''.join(current))
+    return segments
+
+
+def _strip_segment_quotes(segment: str) -> str:
+    """Strip surrounding quotes from a segment (old parser semantics).
+
+    - Whole segment quoted (``"value"`` / ``'value'``): strip the pair.
+    - ``--flag="value with spaces"`` (``=`` before any whitespace): strip
+      quotes around the value portion only.
+    """
+    if len(segment) >= 2:
+        if (segment.startswith("'") and segment.endswith("'")) or \
+           (segment.startswith('"') and segment.endswith('"')):
+            return segment[1:-1]
+    eq_idx = segment.find('=')
+    ws_idx = next((i for i, ch in enumerate(segment) if ch.isspace()), len(segment))
+    if eq_idx != -1 and segment.startswith('-') and eq_idx < ws_idx:
+        value_part = segment[eq_idx + 1:]
+        if len(value_part) >= 2:
+            if (value_part.startswith("'") and value_part.endswith("'")) or \
+               (value_part.startswith('"') and value_part.endswith('"')):
+                return segment[:eq_idx + 1] + value_part[1:-1]
+    return segment
+
+
 def _parse_custom_commands_text(text):
     """Parses custom command text field content into a list of command-line arguments.
-    
-    Handles space-separated 'key value' format and bare flags.
-    Lines starting with '-' that contain '=' are kept as-is (--flag=value as single arg).
-    Single-quoted values (e.g., '--key 'value with spaces'') are properly handled.
-    
+
+    Quote-aware split per line: a line may carry MULTIPLE flags
+    (``--port 8080 --kv int8`` -> 4 argv items, the old parser capped each
+    line at key+rest and swallowed everything after the first flag into one
+    value). Quoted values with spaces stay ONE argv element, ``--flag=value``
+    stays a single token. Lines starting with '#' are comments.
+
     Args:
         text: String content from custom_cmd_edit QTextEdit
-        
+
     Returns:
         list: List of command-line argument strings
     """
     if not text or not text.strip():
         return []
-    
+
     args = []
     for line in text.strip().split('\n'):
         line = line.strip()
         if not line or line.startswith('#'):  # Skip empty lines and comments
             continue
-        
-        # Only keep as a single arg when it's true '--flag=value' form: the '='
-        # must come before any whitespace. A line like "-ot 'exps=CPU'" contains
-        # '=' inside the QUOTED VALUE — it is 'key value' form and must be split,
-        # otherwise argv gets one token "-ot 'exps=CPU'" with literal quotes.
-        eq_idx = line.find('=')
-        ws_idx = next((i for i, ch in enumerate(line) if ch.isspace()), len(line))
-        if eq_idx != -1 and line.startswith('-') and eq_idx < ws_idx:
-            # Strip surrounding quotes from the whole line if present
-            if len(line) >= 2:
-                if (line.startswith("'") and line.endswith("'")) or \
-                   (line.startswith('"') and line.endswith('"')):
-                    line = line[1:-1]
-            # Strip quotes around the value portion (e.g., --jinja="value with spaces")
-            eq_idx = line.index('=')
-            value_part = line[eq_idx + 1:]
-            if len(value_part) >= 2:
-                if (value_part.startswith("'") and value_part.endswith("'")) or \
-                   (value_part.startswith('"') and value_part.endswith('"')):
-                    line = line[:eq_idx + 1] + value_part[1:-1]
-            args.append(line)
-        else:
-            # Space-separated: 'key value' or bare flag
-            parts = line.split(None, 1)
-            if len(parts) == 2:
-                key = parts[0]
-                value = parts[1]
-                # Strip surrounding quotes from value
-                if value and len(value) >= 2:
-                    if (value.startswith("'") and value.endswith("'")) or \
-                       (value.startswith('"') and value.endswith('"')):
-                        value = value[1:-1]
-                args.append(key)
-                args.append(value)
-            else:
-                # Single flag (no value) - just append the key
-                args.append(line)
-    
+        for segment in _split_quoted_segments(line):
+            args.append(_strip_segment_quotes(segment))
+
     return args
 
 

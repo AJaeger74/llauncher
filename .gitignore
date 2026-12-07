@@ -6,3 +6,5 @@ venv/
 .venv/
 *.egg-info/
 TODO.md
+basalt-analysis/
+*.bak

@@ -167,6 +167,34 @@ def test_full_command_with_custom_flags():
     assert args == expected, f"got {args}"
 
 
+def test_custom_flags_single_line():
+    """Regression: alle Flags in EINER Zeile (Einfügen einer manuellen
+    Kommandozeile) müssen korrekt tokenisiert werden. Der alte Parser
+    zerschrieb jede Zeile per split(None, 1) in höchstens zwei Tokens und
+    übergab alles nach dem ersten Flag als EINEN Wert an --port."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    custom = "--port 8080 --kv int8 --max-context 262144 --ple-io ram --vision dynamic --alias localmodel"
+    window = make_window(tmp, model, custom=custom)
+    args = get_full_args(window)
+    expected = [
+        str(root / "bin" / "basalt"), "serve", model,
+        "--python", str(root / ".venv" / "bin" / "python3"),
+        "--port", "8080",
+        "--kv", "int8",
+        "--max-context", "262144",
+        "--ple-io", "ram",
+        "--vision", "dynamic",
+        "--alias", "localmodel",
+    ]
+    assert args == expected, f"got {args}"
+    # Explizit: --port darf NICHT den Rest der Zeile als Wert bekommen
+    port_idx = args.index("--port")
+    assert args[port_idx + 1] == "8080", f"--port got {args[port_idx + 1]!r}"
+    assert "--alias" in args and args[args.index("--alias") + 1] == "localmodel"
+
+
 def test_llamacpp_regression():
     tmp = Path(tempfile.mkdtemp())
     cpp = tmp / "llama.cpp"
