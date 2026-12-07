@@ -435,6 +435,7 @@ class HTTPBenchmarkRunner(QThread):
                 # Save to _metrics so UI can access it (FIX: was missing!)
                 self._metrics["completion_tokens"] = completion_tokens
                 self._metrics["total_tokens"] = total_tokens
+                self._metrics["prefill_tokens"] = prefill_tokens if prefill_tokens else None
                 self._metrics["eval_time"] = eval_ms / 1000 if eval_ms > 0 else None  # Store as seconds or None
                 self._metrics["prompt_eval_time"] = prompt_eval_ms / 1000 if prompt_eval_ms > 0 else None
                 

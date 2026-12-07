@@ -31,8 +31,9 @@ class BenchmarkManager:
         if hasattr(self.window, 'cancel_bench_btn'):
             self.window.cancel_bench_btn.setEnabled(True)
         
-        # Ensure we don't have a stale benchmark thread
-        bench_thread = getattr(self.window, 'bench_thread', None)
+        # Ensure we don't have a stale benchmark thread (the runner lives on
+        # the manager, not on the window — window.bench_thread is always None)
+        bench_thread = self.bench_thread
         if bench_thread and bench_thread.isRunning():
             from PyQt6.QtWidgets import QMessageBox
             QMessageBox.warning(self.window, "Fehler", "Ein Benchmark läuft bereits.")

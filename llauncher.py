@@ -1436,10 +1436,15 @@ class llauncher(QMainWindow):
         else:
             full_command = self.build_full_command()
         
-        # Collect metrics from bench_thread if available (from JSON usage field)
+        # Collect metrics from the benchmark runner. The thread lives on the
+        # benchmark manager (its own self.bench_thread), NOT on the window —
+        # window.bench_thread is never assigned, so reading it here silently
+        # dropped all measured values (Basalt: empty table columns).
         json_metrics = {}
-        if hasattr(self, 'bench_thread') and hasattr(self.bench_thread, '_metrics'):
-            json_metrics = self.bench_thread._metrics.copy()  # Copy to avoid stale references
+        _mgr = getattr(self, 'benchmark_manager', None)
+        _runner = getattr(_mgr, 'bench_thread', None) if _mgr is not None else getattr(self, 'bench_thread', None)
+        if _runner is not None and hasattr(_runner, '_metrics'):
+            json_metrics = _runner._metrics.copy()  # Copy to avoid stale references
         
         # Parse server logs from debug text for accurate timing
         server_log_metrics = {}
@@ -1476,11 +1481,6 @@ class llauncher(QMainWindow):
         # Debug: show what was parsed
         if server_log_metrics:
             self.debug_text.append(f"[SERVER LOG METRICS PARSED] {server_log_metrics}")
-        
-        # Use JSON metrics from benchmark thread (includes HTTP timing measurement)
-        json_metrics = {}
-        if hasattr(self, 'bench_thread') and hasattr(self.bench_thread, '_metrics'):
-            json_metrics = self.bench_thread._metrics.copy()
         
         # Initialize details list
         details_lines = []
