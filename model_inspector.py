@@ -233,6 +233,37 @@ def on_model_selected(window, model_name: str) -> None:
         def gettext(key):
             return key
 
+    # Basalt-Modelle sind keine GGUF-Dateien: keine Metadaten, keine Architektur,
+    # keine Kontextlaenge aus der Datei lesbar. GGUF-Parsing ueberspringen (die
+    # .basalt-Datei ist kein GGUF und kann mehrere Zehn-GB gross sein). Das
+    # Kommando lautet `basalt serve <modell>` — Modell als positionales Argument,
+    # nie `-m`. Basalt-Flags (--port, --kv, --max-context, --ple-io, --vision,
+    # --alias, ...) werden ueber das Custom-Commands-Feld angehaengt.
+    if model_path.suffix.lower() == ".basalt":
+        window._model_info = None
+        # Kommandozeile IMMER sofort neu zeichnen: selected_model ist oben
+        # schon gesetzt. Ohne diesen Call bleibt beim Preset-Load (oder Modell-
+        # Wechsel) die alte llama.cpp-Zeile im Debug-Panel stehen, obwohl
+        # get_full_args() korrekt ist. on_param_changed() leert das Feld und
+        # schreibt "Engine: basalt serve" + korrekten Command; die Info-
+        # zeilen unten werden danach angehaengt.
+        try:
+            window.on_param_changed()
+        except Exception:
+            pass
+        try:
+            size_str = format_size(model_path.stat().st_size)
+        except OSError:
+            size_str = gettext("msg_unavailable")
+        window.debug_text.append("\u2500" * 60)
+        window.debug_text.append(f"\U0001f4e6 {gettext('msg_model_selected')}: {model_path.name} ({size_str})")
+        window.debug_text.append(f"  Engine: basalt serve {model_path.name}")
+        window.debug_text.append("  Hinweis: keine GGUF-Metadaten — Basalt-Flags (--kv, --max-context,")
+        window.debug_text.append("  --vision, --alias, ...) ueber das Custom-Commands-Feld setzen.")
+        window.debug_text.append("\u2500" * 60)
+        window.debug_text.append("")
+        return
+
     # Display GGUF metadata in debug text
     if model_path.exists() and model_path.is_file():
         try:

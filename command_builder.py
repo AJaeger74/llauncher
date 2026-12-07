@@ -2,12 +2,128 @@
 """
 command_builder.py - Command building utilities for llauncher
 
-Zentralisiertes Building von llama.cpp Kommandozeilen aus UI-Parametern.
+Zentralisiertes Building von llama.cpp- und Basalt-Kommandozeilen aus UI-Parametern.
 Liefert get_current_args() und build_full_command() als freie Funktionen.
 """
 
+import shutil
+import subprocess
+from datetime import datetime
 from pathlib import Path
+
 from gguf_utils import get_binary_path
+
+
+# ---------------------------------------------------------------------------
+# Basalt-Modell-Erkennung und Command-Aufbau
+#
+# Basalt ist eine eigene Inferenz-Engine. Ihre Modelle sind .basalt-Modelldateien
+# und werden als POSITIONALES Argument nach `basalt serve` uebergeben — NICHT
+# ueber das llama.cpp-Flag `-m`. Verifiziert gegen `basalt --help` (v0.7.0):
+#
+#   basalt serve MODEL.basalt [--python PY] [server args...]
+#
+# ("the model is the config's or MODEL.basalt, which stands for --model")
+# Basalt-eigene Tuning-Flags (--port, --kv, --max-context, --ple-io, --vision,
+# --alias, ...) haben kein llauncher-UI-Aequivalent und werden ueber das
+# Custom-Commands-Feld angehaengt (get_full_args).
+#
+# Typische Installations-Layout (wird aus dem Modellpfad abgeleitet):
+#   <root>/bin/basalt            Engine-Launcher
+#   <root>/.venv/bin/python3     Venv-Python (--python)
+#   <root>/models/NAME.basalt    Modelldateien
+# ---------------------------------------------------------------------------
+
+def is_basalt_model(window) -> bool:
+    """True, wenn das aktuell gewaehlte Modell/Executable zu Basalt gehoert.
+
+    Erkennung ueber zwei Signale (EINES reicht):
+      - das gewaehlte Executable heisst "basalt" (exe_combo), oder
+      - der Modellpfad auf eine .basalt-Modelldatei endet.
+    """
+    try:
+        exe = (window.exe_combo.currentText() or "").strip().lower()
+        if exe == "basalt":
+            return True
+    except Exception:
+        pass
+    try:
+        model = (getattr(window, "selected_model", "") or "").strip().lower()
+        if model.endswith(".basalt"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _basalt_root(model_path: str = "", configured_binary: "str | None" = None):
+    """Basalt-Installations-Root aufloesen oder None.
+
+    Kandidaten (erste Trefferquelle mit <kandidat>/bin/basalt wins):
+      - konfiguriertes Binary selbst bzw. dessen Elternverzeichnis
+        (<root>/bin/basalt -> <root>)
+      - Modellverzeichnis bzw. dessen Eltern (<root>/models/X.basalt -> <root>)
+    """
+    candidates = []
+    if configured_binary:
+        p = Path(configured_binary)
+        candidates.append(p.parent if p.is_file() else p)
+        candidates.append(p.parent.parent)
+    if model_path:
+        m = Path(model_path)
+        candidates.append(m.parent)
+        candidates.append(m.parent.parent)
+    for directory in candidates:
+        try:
+            if (directory / "bin" / "basalt").is_file():
+                return directory
+        except OSError:
+            continue
+    return None
+
+
+def resolve_basalt(window) -> dict:
+    """Basalt-Binary, Venv-Python und Installations-Root bestimmen.
+
+    Binary-Prioritaet:
+      1. window.basalt_path (config-Key `basalt_path`), wenn vorhanden
+         (als Binary ODER als Installations-Root-Verzeichnis),
+      2. <root>/bin/basalt, aus dem Modellpfad abgeleitet,
+      3. `basalt` aus dem PATH, sonst nacktes "basalt".
+
+    `--python` wird nur angehaengt wenn <root>/.venv/bin/python3 (oder python)
+    existiert; sonst gilt Basalts eigener Default (.venv im Source-Tree,
+    sonst python3).
+
+    Returns:
+        dict mit Keys: binary (str), python (str|None), root (str|None)
+    """
+    configured = getattr(window, "basalt_path", None)
+    binary = None
+
+    if configured:
+        p = Path(configured)
+        if p.is_file():
+            binary = str(p)
+        elif p.is_dir() and (p / "bin" / "basalt").is_file():
+            binary = str(p / "bin" / "basalt")
+
+    root = _basalt_root(getattr(window, "selected_model", "") or "", configured)
+    if binary is None and root is not None:
+        binary = str(root / "bin" / "basalt")
+    if binary is None:
+        binary = shutil.which("basalt") or "basalt"
+
+    python = None
+    if root is not None:
+        for name in ("python3", "python"):
+            candidate = root / ".venv" / "bin" / name
+            if candidate.is_file():
+                python = str(candidate)
+                break
+
+    return {"binary": binary, "python": python, "root": str(root) if root else None}
+
 
 
 def get_current_args(window) -> list:
@@ -20,9 +136,26 @@ def get_current_args(window) -> list:
         list: Kommandozeilen-Parameter als String-Liste
     """
     exe_name = window.exe_combo.currentText()
+
+    if is_basalt_model(window):
+        # Basalt-Engine: `basalt serve MODEL.basalt [--python PY]`.
+        # Das Modell ist ein POSITIONALES Argument — weder `-m` (llama.cpp)
+        # noch `--model`. Basalt kennt keine der llama.cpp-Parameter unten
+        # (-c, -ngl, --cache-type-*, --mmproj, --slot-save-path, ...), daher
+        # EARLY RETURN. Basalt-eigene Tuning-Flags (--port, --kv,
+        # --max-context, --ple-io, --vision, --alias, ...) kommen aus dem
+        # Custom-Commands-Feld (angehaengt von get_full_args()).
+        info = resolve_basalt(window)
+        args = [info["binary"], "serve"]
+        if window.selected_model:
+            args.append(str(window.selected_model))
+        if info.get("python"):
+            args.extend(["--python", info["python"]])
+        return args
+
+    # llama.cpp-Engine: Binary + `-m <modell>` (bisheriges Verhalten).
     binary = get_binary_path(window)
     args = [binary or str(Path(window.llama_cpp_path) / "build" / "bin" / exe_name)]
-    
     # Modell-Pfad (nur einmal!)
     if window.selected_model:
         args.extend(["-m", window.selected_model])
@@ -263,6 +396,70 @@ def build_full_command(window, external_args: dict = None) -> str:
     return " ".join(args)
 
 
+# ---------------------------------------------------------------------------
+# Versions-Fingerprint fuer den Debug-Output: beantwortet "for all times"
+# welche Code-Version die GUI ausfuehrt (Git-Branch/Commit + dirty), ob die
+# Quelldatei NEUER ist als der GUI-Start (dann haelt sie alten Code im
+# Speicher -> Neustart noetig), und welches Engine-Binary inklusive
+# Modifikationszeit gestartet wird.
+# ---------------------------------------------------------------------------
+_GUI_START = datetime.now()
+_GIT_FINGERPRINT: "str | None" = None
+
+
+def _code_fingerprint() -> str:
+    """Git-Branch@Commit + dirty-Flag des Repos, in dem diese Datei liegt."""
+    global _GIT_FINGERPRINT
+    if _GIT_FINGERPRINT is not None:
+        return _GIT_FINGERPRINT
+    repo = Path(__file__).resolve().parent
+
+    def git(*args):
+        try:
+            r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=3)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    head = git("rev-parse", "--short", "HEAD")
+    dirty = "dirty" if git("status", "--porcelain") else "clean"
+    _GIT_FINGERPRINT = f"{branch or 'kein Git'}@{head or '?'} ({dirty})"
+    return _GIT_FINGERPRINT
+
+
+def _version_line() -> str:
+    """Eine Zeile: Git-Fingerprint + Source-mtime vs. GUI-Start + Warnung."""
+    src = Path(__file__)
+    try:
+        mod = datetime.fromtimestamp(src.stat().st_mtime)
+        mod_str = f"{mod:%Y-%m-%d %H:%M:%S}"
+    except OSError:
+        mod, mod_str = None, "?"
+    line = f"Code: {_code_fingerprint()} | {src.name} mod {mod_str} | GUI-Start {_GUI_START:%Y-%m-%d %H:%M:%S}"
+    if mod and mod > _GUI_START:
+        line += "  << ACHTUNG: Datei neuer als GUI-Start — alter Code im Speicher, GUI neu starten!"
+    return line
+
+
+def _binary_suffix(window) -> str:
+    """Geloestes Engine-Binary + dessen Modifikationszeit an die Engine-Zeile."""
+    try:
+        if is_basalt_model(window):
+            p = resolve_basalt(window).get("binary") or ""
+        else:
+            p = get_binary_path(window) or ""
+        if not p:
+            return " | Binary: (kein Pfad geloest)"
+        try:
+            mt = datetime.fromtimestamp(Path(p).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            return f" | Binary: {p} [mod {mt}]"
+        except OSError:
+            return f" | Binary: {p} (nicht gefunden)"
+    except Exception:
+        return ""
+
+
 def on_param_changed(window) -> None:
     """Debug-Output live aktualisieren wenn sich ein Parameter ändert.
     
@@ -312,10 +509,16 @@ def on_param_changed(window) -> None:
             else:
                 cache_type_v = val
 
-    # Debug-Feld leeren und neue KV-Zeile + Kommando schreiben
+    # Debug-Feld leeren und Versions-Fingerprint + KV/Engine-Zeile + Kommando schreiben
     try:
         window.debug_text.clear()
-        window.debug_text.append(f"KV-K: {cache_type_k} | KV-V: {cache_type_v}")
+        window.debug_text.append(_version_line())
+        if is_basalt_model(window):
+            # Engine-Marker: macht sofort sichtbar, welcher Zweig aktiv ist
+            # (und ob die laufenade GUI-Instanz ueberhaupt diesen Code hat).
+            window.debug_text.append("Engine: basalt serve" + _binary_suffix(window))
+        else:
+            window.debug_text.append(f"KV-K: {cache_type_k} | KV-V: {cache_type_v}" + _binary_suffix(window))
     except Exception:
         pass
 

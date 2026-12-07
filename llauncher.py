@@ -130,6 +130,7 @@ class llauncher(QMainWindow):
         self.model_directory = str(Path.home() / "models")
         self.selected_model: Optional[str] = None
         self.mmproj_path: Optional[str] = None
+        self.basalt_path: Optional[str] = None  # Basalt-Binary oder -Root (config-Key `basalt_path`)
         self.runner: Optional[ProcessRunner] = None
         self.bench_thread: Optional[QThread] = None  # dedicated thread for benchmarks
         self.gpu_monitor: Optional[GPUMonitor] = None
@@ -844,7 +845,8 @@ class llauncher(QMainWindow):
         models_dir = Path(self.model_directory)
         if not models_dir.exists():
             return []
-        return [f for f in models_dir.iterdir() if f.suffix == ".gguf"]
+        # .gguf (llama.cpp) und .basalt (Basalt-Engine) Modelldateien
+        return [f for f in models_dir.iterdir() if f.suffix in (".gguf", ".basalt")]
 
     def update_model_dropdown(self):
         """Repopulate the model dropdown without triggering on_model_selected()."""
@@ -1770,19 +1772,23 @@ class llauncher(QMainWindow):
             # shlex.split(build_full_command()) würde Werte mit Leerzeichen
             # (z.B. --chat-template-kwargs '{"think": false}') in mehrere
             # argv-Elemente zerhacken, weil die Anzeige-Zeile nicht gequoted ist.
-            from command_builder import get_full_args
+            from command_builder import get_full_args, is_basalt_model, resolve_basalt
             args = get_full_args(self)
             args_str = " ".join(args)  # nur für Logging/Display
 
-            if not args or "-m" not in args:
+            # Modell-Check fuer BEIDE Engines: llama.cpp uebergibt das Modell per
+            # `-m` (taucht damit in argv auf), Basalt per positionalem Argument
+            # (kein `-m` in der argv-Liste).
+            if not args or not self.selected_model:
                 QMessageBox.warning(self, "llauncher", gettext("msg_no_model_selected"))
                 self.start_stop_btn.setText(gettext("btn_start"))
                 self.start_stop_btn.setObjectName("StopButton")
                 self.status_label.setText("")
                 return
 
-            # Pre-Start Architektur-Check gegen das echte Binary (nur wenn nicht in statischer Liste)
-            if self.selected_model:
+            # Pre-Start Architektur-Check gegen das echte Binary (nur wenn nicht in statischer Liste).
+            # Basalt-Modelle sind keine GGUF-Dateien — Check nur fuer llama.cpp.
+            if self.selected_model and not is_basalt_model(self):
                 try:
                     from gguf_utils import check_model_architecture, get_binary_path, get_model_info as gguf_get_model_info
                     model_info = gguf_get_model_info(self.selected_model)
@@ -2021,8 +2027,15 @@ class llauncher(QMainWindow):
                     except OSError as e:
                         sys.stderr.write(f"[llauncher] WARNING: Could not create slot-save directory {slot_path}: {e}\n")
             
-            # Prozess starten
-            workdir = str(Path(self.llama_cpp_path))
+            # Prozess starten — bei Basalt der Installations-Root (dort liegen
+            # bin/, serve/ und .venv/), sonst das Modell-Verzeichnis. Der
+            # llama_cpp_path kann in einer reinen Basalt-Installation nicht
+            # existieren; Popen scheitert sonst am nicht-existierenden cwd.
+            if is_basalt_model(self):
+                _basalt_info = resolve_basalt(self)
+                workdir = _basalt_info.get("root") or str(Path(self.model_directory))
+            else:
+                workdir = str(Path(self.llama_cpp_path))
             self.runner = ProcessRunner(args, workdir)
             started_runner = self.runner
             self.runner.output_signal.connect(on_output)
@@ -2397,6 +2410,10 @@ class llauncher(QMainWindow):
 
             if selected_model:
                 self.selected_model = selected_model
+
+            basalt_path = config.get("basalt_path")
+            if basalt_path:
+                self.basalt_path = basalt_path
 
     def apply_presets(self):
         presets = load_presets()
