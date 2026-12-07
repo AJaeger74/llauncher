@@ -181,7 +181,8 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window: llauncher Instanz
         preset: Dict mit Preset-Daten (llama_cpp_path, params, etc.)
     """
-    from gguf_utils import read_gguf_context_length, check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
+    from gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
+    from basalt_utils import read_model_context_length
 
     # Flag: verhindern dass on_model_selected() den Context-Size Slider überschreibt
     window.loading_preset = True
@@ -287,10 +288,11 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                 break
 
         if idx >= 0:
-            # GGUF-Kontextlänge lesen und Slider-Maximum VOR dem Parameter-Loop setzen
-            # (verhindert dass Qt den Wert clampt wenn setValue() aufgerufen wird)
-            ctx_length = read_gguf_context_length(selected_model)
-            # Wenn Preset ein höheres -c definiert als GGUF-Maximum, Slider-Max auf Preset-Wert heben
+            # Kontextlänge lesen (GGUF oder Basalt) und Slider-Maximum VOR dem
+            # Parameter-Loop setzen (verhindert dass Qt den Wert clampt wenn
+            # setValue() aufgerufen wird)
+            ctx_length = read_model_context_length(selected_model)
+            # Wenn Preset ein höheres -c definiert als Modell-Maximum, Slider-Max auf Preset-Wert heben
             if ctx_length and ctx_length > 0 and "-c" in window.param_sliders:
                 effective_max = max(ctx_length, preset_c) if preset_c else ctx_length
             else:
@@ -338,7 +340,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # Wenn ein Modell ausgewählt ist, ctx_size Slider Maximum aktualisieren
     # (MUSS vor dem params-Loop passieren, damit Slider-Wert nicht geclampt wird)
     if preset.get("selected_model") and Path(preset["selected_model"]).exists():
-        ctx_length = read_gguf_context_length(preset["selected_model"])
+        ctx_length = read_model_context_length(preset["selected_model"])
         sys.stderr.write(f"[preset] loaded model context_length: {ctx_length}\n")
         if ctx_length and ctx_length > 0:
             slider_data = window.param_sliders.get("-c")
