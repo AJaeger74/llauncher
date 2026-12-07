@@ -497,19 +497,26 @@ class llauncher(QMainWindow):
         
          # Exe-Pfad setzen (falls vorhanden) - nur Verzeichnis ohne Filename
         if exe_path and hasattr(self, 'exe_line'):
-            import os
-            norm = exe_path
-            while norm.endswith('/llama-server'):
-                norm = os.path.dirname(norm)
-            if 'build/bin' in norm:
-                norm = norm.split('build/bin')[0].rstrip('/')
-            if 'build/' in norm:
-                norm = norm.split('build/')[0].rstrip('/')
-            self.exe_line.setText(norm)
-            # llama_cpp_path aktualisieren, damit nächster Start das richtige Binary lädt
-            if hasattr(self, 'llama_cpp_path'):
-                self.llama_cpp_path = norm
-                save_config({"llama_cpp_path": norm})
+            if model_path and str(model_path).lower().endswith('.basalt'):
+                # Basalt-Server: exe_path ist das Venv-Python — daraus kein
+                # llama_cpp_path ableiten. read_and_apply_running_args() hat
+                # basalt_path auf die Installations-Root gesetzt.
+                if getattr(self, 'basalt_path', None):
+                    save_config({"basalt_path": self.basalt_path})
+            else:
+                import os
+                norm = exe_path
+                while norm.endswith('/llama-server'):
+                    norm = os.path.dirname(norm)
+                if 'build/bin' in norm:
+                    norm = norm.split('build/bin')[0].rstrip('/')
+                if 'build/' in norm:
+                    norm = norm.split('build/')[0].rstrip('/')
+                self.exe_line.setText(norm)
+                # llama_cpp_path aktualisieren, damit nächster Start das richtige Binary lädt
+                if hasattr(self, 'llama_cpp_path'):
+                    self.llama_cpp_path = norm
+                    save_config({"llama_cpp_path": norm})
         
      # Externe Parameter anzeigen (nicht in APP verwaltet) – nur wenn es welche gibt
         if external_args and len(external_args) > 0:
@@ -1952,9 +1959,12 @@ class llauncher(QMainWindow):
                 # nach dem finish muss der Status unten trotzdem auf Idle
                 # wechseln, sonst bleibt "Loading model..." stehen.
                 _line_already_logged = False
+                # Basalt-Ready-Zeile: "[server] ready    http://127.0.0.1:8080/v1 ..."
+                _basalt_ready = "ready" in line and "http://" in line
                 if getattr(self, '_finish_cmd', None) \
                         and not getattr(self, 'benchmark_running', False) \
-                        and ("all slots are idle" in line or "listening on http://" in line):
+                        and ("all slots are idle" in line or "listening on http://" in line
+                             or _basalt_ready):
                     # Load-Signal-ZEILE zuerst loggen, dann finish ausführen —
                     # sonst steht der finish-Output im Debug-Text VOR der
                     # "listening on"-Zeile, die beim Lesen im Pipe-Puffer
@@ -1966,7 +1976,7 @@ class llauncher(QMainWindow):
 
                 # Load-Signal: Server bereit — ab jetzt darf die /slots-Polling-
                 # Logik (update_status_from_slots) Running/Idle übernehmen.
-                if "listening on http://" in line or "all slots are idle" in line:
+                if "listening on http://" in line or "all slots are idle" in line or _basalt_ready:
                     self._server_ready = True
 
                 # Status: Idle/Running nur über verlässliche Marker.
@@ -1988,7 +1998,9 @@ class llauncher(QMainWindow):
                 _bench_running = getattr(self, 'benchmark_running', False)
                 if not _bench_running and ("all slots are idle" in line
                                            or "listening on http://" in line
-                                           or "total time =" in line):
+                                           or "total time =" in line
+                                           or _basalt_ready
+                                           or "done  pp=" in line):
                     self.status_label.setText(gettext("status_idle"))
                     self.status_label.setStyleSheet("color: green; font-weight: bold;")
                     self._was_idle = True  # Mark that we're in idle state
@@ -1996,7 +2008,9 @@ class llauncher(QMainWindow):
                         self.bench_progress_bar.setValue(100)
                         self.bench_progress_bar.setToolTip("")
                 elif not _bench_running and ("prompt processing, n_tokens" in line
-                                             or "n_gen =" in line):
+                                             or "n_gen =" in line
+                                             or "[server] live |" in line
+                                             or " read  pp=" in line):
                     # Echte Verarbeitungszeilen — NICHT jede Zeile: Log-Noise
                     # (Timing-Burst-Reste, Slot-Meldungen) darf den Status
                     # nicht auf Running schalten.

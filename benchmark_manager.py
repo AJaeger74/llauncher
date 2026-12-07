@@ -60,7 +60,7 @@ class BenchmarkManager:
         
         self.bench_thread = HTTPBenchmarkRunner(
             max_tokens=max_tokens,
-            server_pid=self.window.external_runner_pid,
+            server_pid=self._server_pid_for_benchmark(),
             streaming=True,
             model_path=self.window.selected_model
         )
@@ -94,7 +94,7 @@ class BenchmarkManager:
         
         self.bench_thread = HTTPBenchmarkRunner(
             max_tokens=max_tokens,
-            server_pid=self.window.external_runner_pid,
+            server_pid=self._server_pid_for_benchmark(),
             streaming=False,
             model_path=self.window.selected_model
         )
@@ -104,6 +104,17 @@ class BenchmarkManager:
         self.bench_thread.token_update_signal.connect(self.window.on_benchmark_token_update)
         self.bench_thread.start()
     
+    def _server_pid_for_benchmark(self):
+        """PID whose --port/--host the benchmark should follow: the launcher's
+        own runner when it started the server, else the adopted external one."""
+        runner = getattr(self.window, 'runner', None)
+        try:
+            if runner and runner.isRunning():
+                return runner.get_pid()
+        except Exception:
+            pass
+        return getattr(self.window, 'external_runner_pid', None)
+
     def cancel_benchmark(self):
         """Cancel the currently running benchmark."""
         print("[DEBUG] cancel_benchmark() called!")  # Terminal output for debugging

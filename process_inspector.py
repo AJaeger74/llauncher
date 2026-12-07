@@ -16,7 +16,11 @@ def _gettext(key: str) -> str:
 
 
 def check_existing_process(window):
-    """Detect external servers without adopting the launcher's own runner."""
+    """Detect external servers without adopting the launcher's own runner.
+    
+    Supports both llama.cpp servers (llama-server) and Basalt servers
+    (python -m serve.server; the engine child is not adopted).
+    """
     runner = getattr(window, 'runner', None)
     if runner and runner.isRunning():
         window.external_runner_pid = None

@@ -138,15 +138,28 @@ class ProcessRunner(QThread):
 
 
 def find_llama_processes():
-    """Find server executables, not shells mentioning them in arguments."""
+    """Find running server processes (llama-server or Basalt serve.server).
+
+    Basalt: `basalt serve` re-exect as `python -m serve.server ...` — that
+    process owns the HTTP API and the --port/--alias flags. The engine child
+    (`basalt --serve --model ... --vision ...`) is a subprocess of the server
+    and is deliberately NOT matched: adopting it would parse engine flags as
+    server parameters (Load Process Args) and miss --port/--alias entirely.
+    Shells mentioning a server in their arguments are not matched either.
+    """
     pids = []
     try:
         for process in psutil.process_iter(['pid', 'name', 'cmdline']):
             try:
                 info = process.info
                 args = info['cmdline'] or []
-                executable = Path(args[0]).name if args else info['name']
+                if not args:
+                    continue
+                executable = Path(args[0]).name
                 if executable in ('llama-server', 'llama-server.exe'):
+                    pids.append(info['pid'])
+                elif len(args) >= 3 and args[1] == '-m' and args[2] == 'serve.server':
+                    # Basalt server: `python -m serve.server ...`
                     pids.append(info['pid'])
             except psutil.Error:
                 continue
@@ -154,6 +167,23 @@ def find_llama_processes():
         # macOS may deny process enumeration inside a sandbox.
         pass
     return pids
+
+
+def _find_basalt_root(model_path, exe_path):
+    """Derive the Basalt installation root (the dir holding bin/basalt) from a
+    model file or the venv python of a running Basalt server. None if absent."""
+    candidates = []
+    for p in (model_path, exe_path):
+        if not p:
+            continue
+        d = Path(p).parent
+        for _ in range(3):
+            candidates.append(d)
+            d = d.parent
+    for d in candidates:
+        if (d / 'bin' / 'basalt').is_file():
+            return str(d)
+    return None
 
 
 def check_running_processes():
@@ -189,10 +219,19 @@ def read_running_llama_args() -> tuple[dict, str, str, int]:
             model_path = None
             param_dict = {}
 
-            i = 1
+            # Basalt server (`python -m serve.server ...`): the module prefix
+            # is no argument, and --engine-bin is an internal wrapper path.
+            start = 1
+            if len(args) >= 3 and args[1] == '-m' and args[2] == 'serve.server':
+                start = 3
+
+            i = start
             while i < len(args):
                 arg = args[i]
-                if arg == '-m' and i + 1 < len(args):
+                if arg == '--engine-bin' and i + 1 < len(args):
+                    i += 2
+                    continue
+                elif arg == '-m' and i + 1 < len(args):
                     model_path = args[i + 1]
                     param_dict['-m'] = args[i + 1]
                     i += 2
@@ -311,6 +350,7 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
         tuple: (external_args, model_path, exe_path, pid_found)
                external_args: Nur Parameter, die nicht in PARAM_DEFINitions sind
     """
+    import os
     param_definitions = getattr(window, 'PARAM_DEFINITIONS', {})
 
     PARAM_ALIAS_MAP = {
@@ -341,17 +381,26 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
     if external_args is None:
         return [], None, None, False
 
+    is_basalt = bool(model_path) and str(model_path).lower().endswith('.basalt')
+
     if exe_path and hasattr(window, 'exe_line'):
-        # exe_line zeigt nur Basis-Verzeichnis (ohne build/bin/llama-server)
-        import os
-        norm = exe_path
-        while norm.endswith('/llama-server'):
-            norm = os.path.dirname(norm)
-        if 'build/bin' in norm:
-            norm = norm.split('build/bin')[0].rstrip('/')
-        if 'build/' in norm:
-            norm = norm.split('build/')[0].rstrip('/')
-        window.exe_line.setText(norm)
+        if is_basalt:
+            # Basalt server: exe_path ist das Venv-Python — exe_line und
+            # llama_cpp_path bleiben llama.cpp-eigen. Stattdessen basalt_path
+            # auf die Installations-Root setzen.
+            root = _find_basalt_root(model_path, exe_path)
+            if root and hasattr(window, 'basalt_path'):
+                window.basalt_path = root
+        else:
+            # exe_line zeigt nur Basis-Verzeichnis (ohne build/bin/llama-server)
+            norm = exe_path
+            while norm.endswith('/llama-server'):
+                norm = os.path.dirname(norm)
+            if 'build/bin' in norm:
+                norm = norm.split('build/bin')[0].rstrip('/')
+            if 'build/' in norm:
+                norm = norm.split('build/')[0].rstrip('/')
+            window.exe_line.setText(norm)
 
     if model_path:
         if hasattr(window, 'model_line'):

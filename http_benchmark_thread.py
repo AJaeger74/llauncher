@@ -16,7 +16,11 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 
 class HTTPBenchmarkRunner(QThread):
-    """Runs a single HTTP benchmark request without blocking the UI."""
+    """Runs a single HTTP benchmark request without blocking the UI.
+    
+    Compatible with both llama.cpp servers and Basalt servers, as both
+    support the OpenAI API with /v1/completions endpoints.
+    """
     
     output_signal = pyqtSignal(str)
     status_signal = pyqtSignal(str)
@@ -28,7 +32,7 @@ class HTTPBenchmarkRunner(QThread):
     SERVER_PORT = 8080
     SERVER_PATH = "/v1/completions"
     
-    def __init__(self, max_tokens: int = 64, server_pid: int = None, streaming: bool = False, model_path: str = None):
+    def __init__(self, max_tokens: int = 64, server_pid: int | None = None, streaming: bool = False, model_path: str = None):
         super().__init__()
         
         # Load config but DON'T emit signals yet (thread not started)
@@ -95,6 +99,11 @@ class HTTPBenchmarkRunner(QThread):
     
     def _apply_chat_template_to_prompt(self, prompt: str, model_path: str = None) -> str:
         if not model_path:
+            return prompt
+        if str(model_path).lower().endswith('.basalt'):
+            # Basalts /v1/completions fährt den Roh-Prompt fort — kein Chat-
+            # Template clientseitig; die Engine bringt ihr eigenes Template
+            # für die Chat-Endpunkte mit.
             return prompt
         try:
             from chat_templates import detect_model_family, apply_chat_template
@@ -243,7 +252,23 @@ class HTTPBenchmarkRunner(QThread):
         self.prompt = self._apply_chat_template_to_prompt(self.raw_prompt, self.model_path)
         self.output_signal.emit(f"DEBUG: Final prompt length: {len(self.prompt)} chars\n")
         
-        url = f"http://{self.SERVER_HOST}:{self.SERVER_PORT}{self.SERVER_PATH}"
+        # Actual server process (--port/--host) statt fest 8080 verfolgen —
+        # Basalt-Server und llama-server kennen beide Flags. Ohne
+        # server_pid greinen die Defaults (beide Engines: 8080).
+        host, port = self.SERVER_HOST, self.SERVER_PORT
+        if self.server_pid:
+            import psutil
+            try:
+                cmd = psutil.Process(int(self.server_pid)).cmdline()
+                for i, arg in enumerate(cmd):
+                    if arg == '--port' and i + 1 < len(cmd):
+                        port = int(cmd[i + 1])
+                    elif arg == '--host' and i + 1 < len(cmd):
+                        h = cmd[i + 1]
+                        host = '127.0.0.1' if h in ('0.0.0.0', '::', '*') else h
+            except (psutil.Error, OSError, ValueError):
+                pass
+        url = f"http://{host}:{port}{self.SERVER_PATH}"
         
         data = {
             "prompt": self.prompt,
@@ -432,14 +457,19 @@ class HTTPBenchmarkRunner(QThread):
             self._conn = conn  # Store for cancellation
             
             conn.request("POST", parsed.path, body=data_json, headers={'Content-Type': 'application/json'})
+            # Python >= 3.14: getresponse() macht den Socket unabhängig von der
+            # Connection — conn.sock ist danach None. VORHER sichern: select()
+            # und cancel() (Socket-Shutdown) brauchen den fd.
+            self._sock = conn.sock
+            if self._sock is None:
+                raise RuntimeError("no socket available for streaming (cancellation impossible)")
             response = conn.getresponse()
             
-            # Socket is created lazily by http.client during request() - get it after connection is established
-            self._sock = conn.sock if conn.sock else None
-            
-            # Set a short timeout on the socket so select() can interrupt
-            if self._sock:
-                self._sock.settimeout(0.5)  # 500ms timeout = responsive cancellation
+            # Hier KEIN Socket-Timeout setzen: ein Timeout innerhalb eines
+            # gepufferten Reads vergiftet den http.client-Reader dauerhaft
+            # ("cannot read from timed out object"). Warten passiert über
+            # select(); Abbruch über cancel(), das den Socket schliesst und
+            # damit den blockierten Read unten unterbricht.
             
             buffer = b""
             data_line = None  # Track last parsed JSON line for metrics extraction
@@ -451,32 +481,29 @@ class HTTPBenchmarkRunner(QThread):
                 # Use select() to check if socket has data or is closed
                 try:
                     readable, _, errored = select.select([self._sock], [], [self._sock], 0.5)
-                    
-                    # Check for errors first
-                    if errored:
-                        self.output_signal.emit("Warning: Socket error during streaming\n")
-                        break
-                    
-                    if not readable:
-                        # No data available in 0.5s - check for cancellation
-                        continue
-                    
-                    # Read available data non-blockingly
-                    try:
-                        chunk = response.read(8192)
-                    except Exception as e:
-                        if self._cancelled:
-                            break
-                        raise
+                except (OSError, ValueError):
+                    # Socket wurde von cancel() geschlossen — ruhig beenden
+                    break
                 
-                except socket.timeout:
-                    # Timeout is expected - just means no data yet
+                # Check for errors first
+                if errored:
+                    self.output_signal.emit("Warning: Socket error during streaming\n")
+                    break
+                
+                if not readable:
+                    # No data available in 0.5s - check for cancellation
                     continue
-                except (ConnectionResetError, BrokenPipeError) as e:
+                
+                # SSE ist zeilenbasiert: readline() liefert, sobald ein
+                # ganzer Frame eintrifft. response.read(8192) würde auf
+                # 8192 Bytes warten und die Live-Ausgabe blockieren.
+                try:
+                    chunk = response.readline()
+                except Exception:
                     if self._cancelled:
                         break
                     raise
-            
+                
                 if not chunk:
                     break
                 
@@ -603,6 +630,9 @@ class HTTPBenchmarkRunner(QThread):
             if not self._cancelled:
                 self.output_signal.emit(f"Error: {e}\n")
             self._metrics["total_time"] = self._server_log_metrics.get('total_time_ms') / 1000 if self._server_log_metrics.get('total_time_ms') else None
+            # Finished-Signal auch im Fehlerpfad — sonst bleibt die UI
+            # dauerhaft im Benchmark-Zustand hängen.
+            self.finished_signal.emit(0, 0)
 
         # Update completion_tokens and total_tokens from server logs
         if self._server_log_metrics.get('gen_tokens'):
