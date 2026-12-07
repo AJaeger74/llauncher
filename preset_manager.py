@@ -243,6 +243,28 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
                      model_directory, selected_model, mmproj_line, exe_combo):
     """Zeigt die vollständige Kommandozeile im Debug-Bereich."""
     
+    # Basalt-Preset: das Modell geht als positionales Argument, die
+    # llama.cpp-Assembly unten (-m, --mmproj, Slider) passt nicht.
+    # show_preset_args laeuft IMMER nach apply_preset — die UI traegt
+    # also bereits die Preset-Werte. get_full_args() ist damit der
+    # kanonische Weg zum Kommando (derselbe wie im Live-Debug-Panel) und
+    # parst die Custom-Flags zeilenweise.
+    preset_model = str(preset.get("selected_model", "") or "")
+    if preset_model.lower().endswith(".basalt"):
+        cmd_line = ""
+        try:
+            from command_builder import get_full_args
+            cmd_line = " ".join(get_full_args(window))
+        except Exception:
+            cmd_line = f"basalt serve {preset_model}"
+        debug_text.clear()
+        lines = []
+        if preset_model and not Path(preset_model).exists():
+            lines.append(f"  ✘ {gettext('msg_preset_model_missing').format(name=preset_name, path=preset_model)}\n")
+        lines.append(f"=== Preset: {preset_name} ===\n\nEngine: basalt serve\n\nKommandozeile:\n{cmd_line}\n")
+        debug_text.setPlainText("".join(lines))
+        return
+    
     args = []
     
     # Executable (voller Pfad aus Preset oder Config)
@@ -344,10 +366,16 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
                     else:
                         args.append(str(value))
     
-    # Custom Commands aus Preset (plain Anhaengung, passend zu on_param_changed)
+    # Custom Commands aus Preset — zeilenweise parsen wie im Live-Panel.
+    # Der bisherige Blob-Anhang fuehrte bei mehrzeiligen Presets zu EINEM
+    # Token mit eingebetteten Newlines in der Anzeige.
     custom_text = preset.get("custom_commands", "").strip()
     if custom_text:
-        args.append(custom_text)
+        try:
+            from command_builder import _parse_custom_commands_text
+            args.extend(_parse_custom_commands_text(custom_text))
+        except Exception:
+            args.append(custom_text)
 
     # Kommandozeile formatieren (plain join, passend zu build_full_command/on_param_changed)
     cmd_line = " ".join(args if args else [])
