@@ -60,7 +60,7 @@ class HTTPBenchmarkRunner(QThread):
         self._context_content = ""  # Will be loaded in run()
         
         # Timing metrics for detailed reporting
-        self._metrics = {
+        self._metrics: dict = {
             "preload_time": None,
             "inference_time": None,
             "generation_time": None,
@@ -277,7 +277,7 @@ class HTTPBenchmarkRunner(QThread):
         }
         
         # Reset metrics for this benchmark run
-        self._metrics = {
+        self._metrics: dict = {
             "preload_time": None,
             "inference_time": None,
             "generation_time": None,
@@ -309,7 +309,6 @@ class HTTPBenchmarkRunner(QThread):
             
             with urllib.request.urlopen(req, timeout=300) as response:
                 self._sock = response.fp.raw._sock  # Store for cancellation unblocking
-                start_response = time.time()
                 try:
                     raw = response.read().decode('utf-8')
                 except Exception as e:
@@ -318,15 +317,17 @@ class HTTPBenchmarkRunner(QThread):
                         return
                     raise
                 result = json.loads(raw)
-            
+
             # Check if cancelled while reading
             if self._cancelled:
                 return
-            
+
+            # End-to-end request time: send -> full response read. In
+            # non-streaming mode the server sends headers+body only after
+            # generation finished, so everything between start_time and here
+            # is prefill + generation. Timing from "after urlopen returned"
+            # would yield ~0s (body already buffered) and inflate TPS.
             total_time = time.time() - start_time
-            
-            # Calculate actual HTTP request timing (includes network latency)
-            http_request_time = time.time() - start_response
             
             if 'choices' in result and len(result['choices']) > 0:
                 text = result['choices'][0].get('text', '')
@@ -359,13 +360,14 @@ class HTTPBenchmarkRunner(QThread):
                 if eval_ms > 0:
                     tps = completion_tokens / (eval_ms / 1000)
                 else:
-                    # eval_time missing from JSON - use HTTP timing as fallback
-                    # Assume most of the request time was generation time
-                    gen_time = http_request_time * 1000  # Convert to ms
-                    tps = completion_tokens / gen_time * 1000 if gen_time > 0 else 0
+                    # eval_time missing from JSON (llama.cpp/Basalt send only
+                    # token counts in usage) - fall back to end-to-end request
+                    # time. That includes prefill, so it slightly UNDERestimates
+                    # pure generation TPS; the emitted line is marked [estimated].
+                    tps = completion_tokens / total_time if total_time > 0 else 0
                 
                 # Log values for debugging TPS calculation
-                self.output_signal.emit(f"DEBUG: Standard benchmark - completion_tokens={completion_tokens}, eval_ms={eval_ms}, tps={tps:.2f}\n")
+                self.output_signal.emit(f"DEBUG: Standard benchmark - completion_tokens={completion_tokens}, eval_ms={eval_ms}, total_time={total_time:.3f}s, tps={tps:.2f}\n")
                 
                 # Save to _metrics so UI can access it (FIX: was missing!)
                 self._metrics["completion_tokens"] = completion_tokens
@@ -389,36 +391,32 @@ class HTTPBenchmarkRunner(QThread):
                 if eval_ms > 0:
                     gen_per_token = (eval_ms / completion_tokens) if completion_tokens > 0 else 0
                     self.output_signal.emit(f"eval time = {eval_ms:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {tps:.2f} tokens per second)\n")
-                elif completion_tokens and http_request_time > 0:
-                    # eval_ms not available - estimate from HTTP timing
-                    gen_time = http_request_time * 1000
-                    gen_per_token = (gen_time / completion_tokens) if completion_tokens > 0 else 0
-                    estimated_tps = completion_tokens / gen_time * 1000 if gen_time > 0 else 0
-                    self.output_signal.emit(f"eval time = {gen_time:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {estimated_tps:.2f} tokens per second) [estimated]\n")
+                elif completion_tokens and total_time > 0:
+                    # eval_ms not available - estimate from end-to-end request time
+                    gen_time = total_time * 1000
+                    gen_per_token = gen_time / completion_tokens
+                    self.output_signal.emit(f"eval time = {gen_time:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {tps:.2f} tokens per second) [estimated]\n")
                 
-                if total_time and total_tokens_int:
-                    total_ms = http_request_time * 1000
-                    total_per_token = (total_ms / total_tokens_int) if total_tokens_int > 0 else 0
+                if total_time > 0 and total_tokens_int:
+                    total_ms = total_time * 1000
+                    total_per_token = total_ms / total_tokens_int
                     self.output_signal.emit(f"total time = {total_ms:.2f} ms / {total_tokens_int} tokens\n")
                 
                 # Emit detailed metrics to UI - format like llama.cpp output
                 self.output_signal.emit(f"\n[DETAILED BENCHMARK METRICS]\n")
 
                 if eval_ms and completion_tokens:
-                    gen_per_token = (eval_ms / completion_tokens) if completion_tokens > 0 else 0
-                    tps = completion_tokens / (eval_ms / 1000) if eval_ms > 0 else 0
+                    gen_per_token = eval_ms / completion_tokens
                     self.output_signal.emit(f"✓ Generation time:    {eval_ms/1000:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS)")
-                elif completion_tokens:
-                    # eval_ms missing from JSON - use HTTP timing as fallback
-                    gen_t = http_request_time * 1000
-                    gen_per_token = (gen_t / completion_tokens) if completion_tokens > 0 else 0
-                    tps = completion_tokens / gen_t * 1000 if gen_t > 0 else 0
-                    self.output_signal.emit(f"✓ Generation time:    {gen_t/1000:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS) [estimated]")
+                elif completion_tokens and total_time > 0:
+                    # eval_ms missing from JSON - estimate from end-to-end request time
+                    gen_per_token = (total_time * 1000) / completion_tokens
+                    self.output_signal.emit(f"✓ Generation time:    {total_time:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS) [estimated]")
                 
-                if total_tokens_int:
-                    avg_time = (http_request_time * 1000) / total_tokens_int if total_tokens_int > 0 else 0
-                    tps_total = total_tokens_int / http_request_time if http_request_time > 0 else 0
-                    self.output_signal.emit(f"✓ Total time:         {http_request_time:.3f}s / {total_tokens_int} tokens ({avg_time:.2f} ms/token, {tps_total:.2f} TPS)\n")
+                if total_tokens_int and total_time > 0:
+                    avg_time = (total_time * 1000) / total_tokens_int
+                    tps_total = total_tokens_int / total_time
+                    self.output_signal.emit(f"✓ Total time:         {total_time:.3f}s / {total_tokens_int} tokens ({avg_time:.2f} ms/token, {tps_total:.2f} TPS)\n")
                 
                 self.output_signal.emit(cleaned_text)
                 # Ensure numeric types before emitting signal
@@ -440,7 +438,6 @@ class HTTPBenchmarkRunner(QThread):
         
         try:
             request_start = time.time()
-            start_time = request_start
             token_count = 0
             last_token_time = request_start
             first_token_time = None
@@ -472,7 +469,9 @@ class HTTPBenchmarkRunner(QThread):
             # damit den blockierten Read unten unterbricht.
             
             buffer = b""
-            data_line = None  # Track last parsed JSON line for metrics extraction
+            data_line = None  # Track last parsed JSON line for [DONE] detection
+            last_chunk_elapsed = None  # elapsed time of the last text chunk
+            stream_usage = None  # server usage block from the final chunk
             
             while True:
                 if self._cancelled:
@@ -522,21 +521,26 @@ class HTTPBenchmarkRunner(QThread):
                     
                     try:
                         json_data = json.loads(data_line)
+                        
+                        # Capture server usage: llama.cpp and Basalt both put it
+                        # TOP-LEVEL on the final chunk (which has empty text),
+                        # so this must run for every chunk, not just text ones.
+                        chunk_usage = json_data.get('usage')
+                        if chunk_usage:
+                            stream_usage = chunk_usage
+                        
                         text = json_data.get('choices', [{}])[0].get('text', '')
                         
                         if text:
-                            # First token arrival (preload/prefill time)
+                            # Generation window: first -> last text chunk.
+                            now_elapsed = time.time() - request_start
                             if first_token_time is None:
-                                first_token_time = time.time() - request_start
+                                first_token_time = now_elapsed  # prefill/TTFT ended
+                            last_chunk_elapsed = now_elapsed
                             
                             # Accumulate full response text to count tokens correctly at the end
                             self._stream_buffer += text
                             cleaned = self._clean_text_for_display(text)
-                            
-                            # Track generation time
-                            current_time = time.time() - request_start
-                            if self._metrics["generation_time"] is None or current_time < self._metrics["generation_time"]:
-                                self._metrics["generation_time"] = current_time - first_token_time if first_token_time else current_time
                             
                             # Update token count for progress bar (4 chars ≈ 1 token)
                             estimated_tokens = len(self._stream_buffer) // 4
@@ -544,10 +548,7 @@ class HTTPBenchmarkRunner(QThread):
                             
                             now = time.time()
                             if now - last_token_time >= 0.5:
-                                elapsed = now - start_time
-                                if elapsed > 0:
-                                    # We don't calculate TPS here yet; we do it at the end with total count
-                                    self.status_signal.emit(f"[Streaming...]")
+                                self.status_signal.emit("[Streaming...]")
                                 last_token_time = now
                             
                             # Emit cleaned chunks for live viewing
@@ -561,10 +562,6 @@ class HTTPBenchmarkRunner(QThread):
             
             # After streaming loop
             inference_end = time.time() - request_start
-            if not self._metrics["inference_time"]:
-                self._metrics["inference_time"] = inference_end
-            else:
-                self._metrics["inference_time"] = min(self._metrics["inference_time"], inference_end)  # Keep faster measurement
             
             if self._stream_buffer:
                 # Accumulate final full text for counting
@@ -573,49 +570,46 @@ class HTTPBenchmarkRunner(QThread):
             else:
                 full_text = ""
             
-            # Count tokens from the complete accumulated response
-            # Use a heuristic (len // 4) as a fallback if no server-side usage provided
-            token_count = len(full_text) // 4 if full_text else 0
+            # Token count: server-reported completion_tokens preferred,
+            # char-based heuristic (len // 4) only as fallback.
+            if stream_usage and stream_usage.get('completion_tokens'):
+                token_count = int(stream_usage['completion_tokens'])
+            else:
+                token_count = len(full_text) // 4 if full_text else 0
             
-            # Calculate TPS based on generated tokens and generation time
-            generation_time = self._metrics["generation_time"] or inference_end
+            # Generation time = window from first to last generated chunk
+            # (excludes prefill). Fall back to full inference time when the
+            # window is unavailable or degenerate (e.g. a single chunk).
+            if (first_token_time is not None and last_chunk_elapsed is not None
+                    and last_chunk_elapsed > first_token_time):
+                generation_time = last_chunk_elapsed - first_token_time
+            else:
+                generation_time = inference_end
+            
             tps = token_count / generation_time if generation_time > 0 else 0
             
-            # Also check for server-side usage info in SSE stream (llama.cpp may send it)
-            try:
-                if data_line and data_line != '[DONE]':
-                    json_data = json.loads(data_line)
-                    if 'choices' in json_data and len(json_data['choices']) > 0:
-                        choice = json_data['choices'][0]
-                        usage = choice.get('usage', {})
-                        
-                        # Update metrics with server-provided data (ensure numeric types)
-                        if usage.get('completion_tokens'):
-                            token_count = int(usage['completion_tokens'])
-                        
-                        if usage.get('prompt_tokens'):
-                            self._metrics["prefill_tokens"] = int(usage['prompt_tokens'])
-                        
-                        if usage.get('prompt_eval_time'):
-                            self._metrics["prompt_eval_time"] = float(usage['prompt_eval_time']) / 1000
-                        
-                        if usage.get('eval_time'):
-                            self._metrics["eval_time"] = float(usage['eval_time']) / 1000
-                        
-                        # Recalculate TPS with server-provided tokens (ensure numeric types)
-                        generation_time = self._metrics["generation_time"] or inference_end
-                        tps = float(token_count) / float(generation_time) if generation_time > 0 else 0
-                        
-            except (json.JSONDecodeError, KeyError):
-                pass  # Continue with local estimation
+            # Server-provided usage metrics. llama.cpp/Basalt send token counts
+            # only, but honour timing fields if a future server provides them —
+            # server eval_time is authoritative when present.
+            if stream_usage:
+                if stream_usage.get('prompt_tokens'):
+                    self._metrics["prefill_tokens"] = int(stream_usage['prompt_tokens'])
+                if stream_usage.get('prompt_eval_time'):
+                    self._metrics["prompt_eval_time"] = float(stream_usage['prompt_eval_time']) / 1000
+                if stream_usage.get('eval_time'):
+                    server_eval_s = float(stream_usage['eval_time']) / 1000
+                    if server_eval_s > 0:
+                        self._metrics["eval_time"] = server_eval_s
+                        generation_time = server_eval_s
+                        tps = token_count / generation_time if generation_time > 0 else 0
             
             # Update metrics
             self._metrics.update({
                 "preload_time": first_token_time,
                 "inference_time": inference_end,
-                "generation_time": self._metrics["generation_time"] or inference_end,
+                "generation_time": generation_time,
                 "completion_tokens": token_count,
-                "total_tokens": self._metrics["prefill_tokens"] + token_count if self._metrics["prefill_tokens"] else token_count,
+                "total_tokens": (self._metrics["prefill_tokens"] or 0) + token_count,
             })
             
             self.status_signal.emit(f"Completed: {token_count} tokens, TPS: {tps:.2f}")
