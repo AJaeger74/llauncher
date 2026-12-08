@@ -44,6 +44,25 @@ class FakeLine:
         return self._text
 
 
+class FakeSlider:
+    def __init__(self, value=4096):
+        self._value = value
+
+    def value(self):
+        return self._value
+
+
+class FakeLabel:
+    def __init__(self, text=""):
+        self._text = text
+
+    def setText(self, text):
+        self._text = text
+
+    def text(self):
+        return self._text
+
+
 class FakeEdit:
     def __init__(self, text=""):
         self._text = text
@@ -64,7 +83,10 @@ def make_install_root(tmp: Path) -> Path:
     return root
 
 
-def make_window(tmp: Path, model, exe: str = "llama-server", basalt_path=None, custom: str = ""):
+def make_window(tmp: Path, model, exe: str = "llama-server", basalt_path=None, custom: str = "", ctx=None):
+    param_sliders = {}
+    if ctx is not None:
+        param_sliders["-c"] = {"slider": FakeSlider(ctx), "edit": FakeLine(str(ctx))}
     return types.SimpleNamespace(
         exe_combo=FakeCombo(exe),
         selected_model=model,
@@ -72,7 +94,7 @@ def make_window(tmp: Path, model, exe: str = "llama-server", basalt_path=None, c
         model_directory=str(tmp),
         llama_cpp_path=str(tmp / "llama.cpp"),
         PARAM_DEFINITIONS={},
-        param_sliders={},
+        param_sliders=param_sliders,
         custom_cmd_edit=FakeEdit(custom),
         basalt_path=basalt_path,
     )
@@ -225,6 +247,51 @@ def test_resolve_basalt_root_from_model_only():
     assert info["root"] == str(root)
     assert info["binary"] == str(root / "bin" / "basalt")
     assert info["python"] == str(root / ".venv" / "bin" / "python3")
+
+
+def test_basalt_max_context_from_slider():
+    """Context-Size-Slider-Wert wird bei Basalt als --max-context angehaengt
+    (llama.cpp-Aequivalent -c duerfen nicht durchsickern)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model, ctx=262144)
+    args = get_current_args(window)
+    assert "--max-context" in args, f"got {args}"
+    assert args[args.index("--max-context") + 1] == "262144", f"got {args}"
+    assert "-c" not in args, f"-c leaked into Basalt command: {args}"
+
+
+def test_basalt_custom_max_context_deduped():
+    """Ein alter --max-context-Eintrag im Custom-Commands-Feld wird
+    zugunsten des Slider-Werts verworfen (kein Doppel-Flag)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    custom = "--port 8080\n--max-context 999\n--kv int8"
+    window = make_window(tmp, model, custom=custom, ctx=262144)
+    args = get_full_args(window)
+    assert args.count("--max-context") == 1, f"got {args}"
+    assert args[args.index("--max-context") + 1] == "262144", f"got {args}"
+    assert "--port" in args and "--kv" in args, f"got {args}"
+
+
+def test_context_label_switches_with_engine():
+    """Label hinter 'Context Size': (-c) fuer llama.cpp, (--max-context)
+    fuer Basalt — umschaltbar in beide Richtungen."""
+    from command_builder import update_engine_context_label
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    label = FakeLabel("Context Size (-c)")
+    window = make_window(tmp, model)
+    window.param_sliders["-c"] = {"label": label, "slider": FakeSlider(4096), "edit": FakeLine("4096")}
+    update_engine_context_label(window)
+    assert label.text().endswith("(--max-context)"), f"got {label.text()!r}"
+    # Zurueck zu llama.cpp
+    window.selected_model = str(tmp / "x.gguf")
+    update_engine_context_label(window)
+    assert label.text().endswith("(-c)"), f"got {label.text()!r}"
 
 
 def main():

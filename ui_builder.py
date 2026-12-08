@@ -432,6 +432,11 @@ def build_llauncher_ui(window):
             if tooltip_key:
                 label.setToolTip(gettext(tooltip_key))
             
+            # Label-Referenz merken: beim Engine-Wechsel (llama.cpp <-> Basalt)
+            # schreibt command_builder.update_engine_context_label() den
+            # Flag-Namen hinter dem Label um (-c <-> --max-context)
+            slider_dict["label"] = label
+            
             # Sonderfall: -ngl (GPU layers) mit "all" Checkbox
             if param_key == "-ngl":
                 ngl_all_checkbox = QCheckBox(gettext("lbl_all"))

@@ -24,9 +24,12 @@ from gguf_utils import get_binary_path
 #   basalt serve MODEL.basalt [--python PY] [server args...]
 #
 # ("the model is the config's or MODEL.basalt, which stands for --model")
-# Basalt-eigene Tuning-Flags (--port, --kv, --max-context, --ple-io, --vision,
-# --alias, ...) haben kein llauncher-UI-Aequivalent und werden ueber das
-# Custom-Commands-Feld angehaengt (get_full_args).
+# Der Context-Size-Slider-Wert wird bei Basalt als --max-context
+# angehaengt (dieselbe UI-Quelle wie das llama.cpp-Flag -c). Uebrige
+# Basalt-eigene Tuning-Flags (--port, --kv, --ple-io, --vision, --alias,
+# ...) haben kein llauncher-UI-Aequivalent und werden ueber das
+# Custom-Commands-Feld angehaengt (get_full_args); ein dort verbliebener
+# --max-context-Eintrag wird zugunsten des Slider-Werts verworfen.
 #
 # Typische Installations-Layout (wird aus dem Modellpfad abgeleitet):
 #   <root>/bin/basalt            Engine-Launcher
@@ -54,6 +57,61 @@ def is_basalt_model(window) -> bool:
     except Exception:
         pass
     return False
+
+
+def _get_context_size(window):
+    """Context-Size-Slider-Wert (interner Key "-c") als int — oder None.
+
+    Dieselbe Slider-Quelle fuer beide Engines: llama.cpp uebergibt den
+    Wert als `-c`, Basalt als `--max-context`.
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return None
+        c_data = param_sliders.get("-c")
+        if not isinstance(c_data, dict):
+            return None
+        slider_widget = c_data.get("slider")
+        if slider_widget is None:
+            return None
+        config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get("-c", {})
+        multiplier = config.get("multiplier", 1.0)
+        raw = slider_widget.value()
+        return int(raw // int(multiplier)) if multiplier > 1.0 else int(raw)
+    except Exception:
+        return None
+
+
+def update_engine_context_label(window) -> None:
+    """Label hinter "Context Size" an die aktive Engine anpassen.
+
+    llama.cpp bekommt den Slider-Wert als `-c`, Basalt als
+    `--max-context` — das Label zeigt den jeweils aktiven Flag-Namen.
+    Slider-Logik und PARAM_DEFINITIONS bleiben unveraendert (Key "-c");
+    aufgerufen bei Modell-Auswahl, exe-Wechsel und Config-/Prozess-Load.
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return
+        c_data = param_sliders.get("-c")
+        if not isinstance(c_data, dict):
+            return
+        label = c_data.get("label")
+        if label is None:
+            return
+        config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get("-c", {})
+        label_key = config.get("label_key", "param_context_size")
+        try:
+            from i18n import I18nManager
+            label_text = I18nManager.get_instance().gettext(label_key)
+        except Exception:
+            label_text = label_key
+        flag = "--max-context" if is_basalt_model(window) else "-c"
+        label.setText(f"{label_text} ({flag})")
+    except Exception:
+        pass
 
 
 def _basalt_root(model_path: str = "", configured_binary: "str | None" = None):
@@ -141,16 +199,21 @@ def get_current_args(window) -> list:
         # Basalt-Engine: `basalt serve MODEL.basalt [--python PY]`.
         # Das Modell ist ein POSITIONALES Argument — weder `-m` (llama.cpp)
         # noch `--model`. Basalt kennt keine der llama.cpp-Parameter unten
-        # (-c, -ngl, --cache-type-*, --mmproj, --slot-save-path, ...), daher
-        # EARLY RETURN. Basalt-eigene Tuning-Flags (--port, --kv,
-        # --max-context, --ple-io, --vision, --alias, ...) kommen aus dem
-        # Custom-Commands-Feld (angehaengt von get_full_args()).
+        # (-ngl, --cache-type-*, --mmproj, --slot-save-path, ...), daher
+        # EARLY RETURN. Der Context-Size-Slider-Wert wird als
+        # --max-context angehaengt (llama.cpp-Aequivalent: -c). Uebrige
+        # Basalt-eigene Tuning-Flags (--port, --kv, --ple-io, --vision,
+        # --alias, ...) kommen aus dem Custom-Commands-Feld
+        # (angehaengt von get_full_args()).
         info = resolve_basalt(window)
         args = [info["binary"], "serve"]
         if window.selected_model:
             args.append(str(window.selected_model))
         if info.get("python"):
             args.extend(["--python", info["python"]])
+        ctx_value = _get_context_size(window)
+        if ctx_value is not None:
+            args.extend(["--max-context", str(ctx_value)])
         return args
 
     # llama.cpp-Engine: Binary + `-m <modell>` (bisheriges Verhalten).
@@ -350,6 +413,31 @@ def _parse_custom_commands_text(text):
     return args
 
 
+def _dedupe_custom_max_context(base_args: list, custom_args: list) -> list:
+    """--max-context aus den Custom-Args entfernen, wenn der Slider ihn liefert.
+
+    Der Context-Size-Slider haengt bei Basalt --max-context an; ein
+    gleichnamiger Eintrag im Custom-Commands-Feld wuerde den Wert
+    doppeln (oder per Reihenfolge ueberschreiben). Der Slider-Wert
+    gewinnt — der Custom-Eintrag kann weg.
+    """
+    if "--max-context" not in base_args or not custom_args:
+        return custom_args
+    result = []
+    skip_value = False
+    for tok in custom_args:
+        if skip_value:
+            skip_value = False
+            continue
+        if tok == "--max-context":
+            skip_value = True  # Wert-Element gleich mit ueberspringen
+            continue
+        if tok.startswith("--max-context="):
+            continue  # Ein-Token-Form ohne separates Wert-Element
+        result.append(tok)
+    return result
+
+
 def get_full_args(window) -> list:
     """Baut die vollständige argv-Liste aus UI-Werten + Custom Commands.
 
@@ -370,6 +458,7 @@ def get_full_args(window) -> list:
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
         custom_text = window.custom_cmd_edit.toPlainText()
         custom_args = _parse_custom_commands_text(custom_text)
+        custom_args = _dedupe_custom_max_context(args, custom_args)
         args.extend(custom_args)
 
     return args
@@ -404,15 +493,7 @@ def build_full_command(window, external_args: dict = None) -> str:
             pass
     
     # 3. Fallback: UI-Werte zusammengesetzt + externe Args (aus Custom Commands Feld)
-    args = get_current_args(window)
-    
-    # Custom Commands Feld auslesen (benutzerdefinierte Kommandozeilen-Argumente)
-    if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
-        custom_text = window.custom_cmd_edit.toPlainText()
-        custom_args = _parse_custom_commands_text(custom_text)
-        args.extend(custom_args)
-    
-    return " ".join(args)
+    return " ".join(get_full_args(window))
 
 
 # ---------------------------------------------------------------------------
@@ -541,14 +622,10 @@ def on_param_changed(window) -> None:
     except Exception:
         pass
 
-    # Command direkt aus UI-Werten bauen — ohne laufenden Prozess zu berücksichtigen
-    args = get_current_args(window)
-
-    # Custom Commands Feld auslesen
-    if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
-        custom_text = window.custom_cmd_edit.toPlainText()
-        custom_args = _parse_custom_commands_text(custom_text)
-        args.extend(custom_args)
+    # Command direkt aus UI-Werten bauen — ohne laufenden Prozess zu berücksichtigen.
+    # get_full_args() liefert dieselbe argv-Liste wie der echte Start (inkl.
+    # Dedupe von --max-context gegen das Custom-Commands-Feld).
+    args = get_full_args(window)
 
     window.debug_text.append(" ".join(args))
 

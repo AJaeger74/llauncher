@@ -225,6 +225,14 @@ def on_model_selected(window, model_name: str) -> None:
     model_path = (Path(window.model_directory) / model_name).resolve()
     window.selected_model = str(model_path)
 
+    # Label hinter "Context Size" an die Engine anpassen:
+    # llama.cpp -> (-c), Basalt -> (--max-context)
+    try:
+        from command_builder import update_engine_context_label
+        update_engine_context_label(window)
+    except Exception:
+        pass
+
     # Import translation function here to avoid circular imports
     try:
         from i18n import I18nManager
@@ -241,9 +249,10 @@ def on_model_selected(window, model_name: str) -> None:
     # -c (und über sync_max_tokens_limit() für -n) auf die echte
     # (trainierte) Kontextlänge gesetzt statt auf den statischen 8192-Cap
     # aus params.py. Das Kommando lautet `basalt serve <modell>` — Modell
-    # als positionales Argument, nie `-m`. Basalt-Flags (--port, --kv,
-    # --max-context, --ple-io, --vision, --alias, ...) werden ueber das
-    # Custom-Commands-Feld angehaengt.
+    # als positionales Argument, nie `-m`. Der Context-Size-Slider-Wert
+    # wird als --max-context angehaengt; uebrige Basalt-Flags (--port,
+    # --kv, --ple-io, --vision, --alias, ...) kommen aus dem
+    # Custom-Commands-Feld.
     if model_path.suffix.lower() == ".basalt":
         window._model_info = None
         # Kommandozeile IMMER sofort neu zeichnen: selected_model ist oben
@@ -272,8 +281,9 @@ def on_model_selected(window, model_name: str) -> None:
         window.debug_text.append(f"\U0001f4e6 {gettext('msg_model_selected')}: {model_path.name} ({size_str})")
         window.debug_text.append(f"  Engine: basalt serve {model_path.name}")
         window.debug_text.append(f"  {gettext('debug_context_length')}   {ctx_length or gettext('msg_not_found')}")
-        window.debug_text.append("  Hinweis: Basalt-Flags (--kv, --max-context, --vision, --alias, ...)")
-        window.debug_text.append("  ueber das Custom-Commands-Feld setzen.")
+        window.debug_text.append("  Hinweis: Context Size laeuft als --max-context vom Slider.")
+        window.debug_text.append("  Uebrige Basalt-Flags (--kv, --vision, --alias, ...) ueber das")
+        window.debug_text.append("  Custom-Commands-Feld setzen.")
         window.debug_text.append("\u2500" * 60)
         window.debug_text.append("")
 

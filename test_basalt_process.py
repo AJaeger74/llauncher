@@ -95,6 +95,64 @@ class BasaltProcessTests(unittest.TestCase):
         self.assertEqual(external.get('--alias'), 'localmodel')
         self.assertEqual(external.get('--port'), '8080')
         self.assertNotIn('--engine-bin', external)
+        # --max-context ist beim Basalt eine Slider-Quelle, keine Custom-Arg
+        self.assertNotIn('--max-context', external)
+
+    def test_basalt_max_context_goes_to_slider(self):
+        """--max-context eines laufenden Basalt-Servers wird in den
+        Context-Size-Slider geschrieben (nicht ins Custom-Commands-Feld)."""
+        from process_runner import read_and_apply_running_args
+
+        class FakeSlider:
+            def __init__(self):
+                self._value = 4096
+                self._max = 8192
+
+            def value(self):
+                return self._value
+
+            def setValue(self, v):
+                self._value = min(v, self._max)
+
+            def maximum(self):
+                return self._max
+
+            def setMaximum(self, m):
+                self._max = m
+
+        class FakeEdit:
+            def __init__(self):
+                self._text = ''
+
+            def text(self):
+                return self._text
+
+            def setText(self, t):
+                self._text = t
+
+            def setMinimumWidth(self, w):
+                pass
+
+            def setMaximumWidth(self, w):
+                pass
+
+        slider, edit = FakeSlider(), FakeEdit()
+        window = Mock()
+        window.PARAM_DEFINITIONS = {}
+        window.basalt_path = None
+        window.model_combo.count.return_value = 0
+        window.param_sliders = {'-c': {'slider': slider, 'edit': edit}}
+        process = Mock()
+        process.cmdline.return_value = SERVER_CMDLINE
+        process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
+        with patch('process_runner.find_llama_processes', return_value=[101]), \
+                patch('process_runner.psutil.Process', return_value=process), \
+                patch('float_slider_sync.sync_max_tokens_limit'):
+            external, model, exe, found = read_and_apply_running_args(window)
+        self.assertTrue(found)
+        self.assertEqual(slider.value(), 262144)
+        self.assertEqual(edit.text(), '262144')
+        self.assertNotIn('--max-context', external)
 
 
 if __name__ == '__main__':

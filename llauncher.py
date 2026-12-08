@@ -190,17 +190,10 @@ class llauncher(QMainWindow):
         """Baut den Command direkt aus UI-Werten — ohne laufenden Prozess zu berücksichtigen.
         
         Dies ist der Command, der beim nächsten Modell-Start verwendet wird.
+        get_full_args() liefert dieselbe argv-Liste wie der echte Start.
         """
-        from command_builder import get_current_args, _parse_custom_commands_text
-        args = get_current_args(self)
-        
-        # Custom Commands Feld auslesen
-        if hasattr(self, 'custom_cmd_edit') and self.custom_cmd_edit:
-            custom_text = self.custom_cmd_edit.toPlainText()
-            custom_args = _parse_custom_commands_text(custom_text)
-            args.extend(custom_args)
-        
-        return " ".join(args)
+        from command_builder import get_full_args
+        return " ".join(get_full_args(self))
     
     def apply_theme(self, use_light: bool):
         """Apply theme stylesheet based on use_light flag."""
@@ -538,6 +531,10 @@ class llauncher(QMainWindow):
         
         # Flag zurücksetzen – jetzt darf on_model_selected() wieder normal arbeiten
         self.loading_running_args = False
+        
+        # Label hinter "Context Size" an das geladene Modell anpassen
+        from command_builder import update_engine_context_label
+        update_engine_context_label(self)
 
     def _show_external_args_dialog(self, external_args, model_path=None):
         """Zeigt einen Dialog mit externen Parametern (nicht in APP verwaltet)."""
@@ -688,6 +685,10 @@ class llauncher(QMainWindow):
         
         # Cache-Type Optionen immer aktualisieren
         self.update_cache_type_options(str(exe_full_path))
+        
+        # Label hinter "Context Size" an die Engine anpassen
+        from command_builder import update_engine_context_label
+        update_engine_context_label(self)
     
     def update_cache_type_options(self, binary_path: str, preset_values: dict = None):
         """
@@ -2428,6 +2429,12 @@ class llauncher(QMainWindow):
             basalt_path = config.get("basalt_path")
             if basalt_path:
                 self.basalt_path = basalt_path
+        
+        # Label hinter "Context Size" an das gespeicherte Modell anpassen
+        # (selected_model wurde oben direkt gesetzt — on_model_selected()
+        # feuert beim Config-Load nicht)
+        from command_builder import update_engine_context_label
+        update_engine_context_label(self)
 
     def apply_presets(self):
         presets = load_presets()

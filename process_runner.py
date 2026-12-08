@@ -443,6 +443,33 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
         if key == '--cont-batching':
             continue
 
+        # Basalt: --max-context ist das Aequivalent von llama.cpp -c und
+        # wird direkt in den Context-Size-Slider geschrieben (statt als
+        # externe Custom-Arg zu landen). Beim Start ist der Slider die
+        # einzige Quelle fuer --max-context (command_builder.get_current_args).
+        if is_basalt and key == '--max-context':
+            param_sliders_dict = getattr(window, 'param_sliders', {}).get('-c', {})
+            slider = param_sliders_dict.get('slider') if isinstance(param_sliders_dict, dict) else None
+            edit = param_sliders_dict.get('edit') if isinstance(param_sliders_dict, dict) else None
+            try:
+                int_value = int(value) if not isinstance(value, bool) else None
+            except (ValueError, TypeError):
+                int_value = None
+            if slider is not None and edit is not None and int_value is not None:
+                try:
+                    # Maximum ggf. anheben, damit Qt den Wert beim setValue nicht clamped
+                    if int_value > slider.maximum():
+                        slider.setMaximum(int_value)
+                    slider.setValue(int_value)
+                    edit.setText(str(int_value))
+                    max_width = len(str(int_value)) * 9 + 15
+                    edit.setMinimumWidth(max_width)
+                    edit.setMaximumWidth(max_width)
+                except Exception:
+                    pass
+            managed_args['--max-context'] = value
+            continue
+
         # Debug logging for batch-size handling
         if key == '--batch-size' or key == '-b':
             print(f"[DEBUG] Processing batch-size: key={key}, value={value}")
