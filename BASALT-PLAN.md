@@ -245,11 +245,10 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
    nothing in the running app imported them (the shipped integration is the
    CLI-based path in `command_builder.py`, `basalt_utils.py`,
    `process_runner.py`, `gpu_monitor.py`, `http_benchmark_thread.py`), and
-   the docs made a dead module look supported. Everything stays recoverable
-   from git history (commits 358f036/0ace797). Related first-wave docs
+   the docs made a dead module look supported. The remaining first-wave docs
    `INTEGRATION-PATTERNS.md`, `FINAL-SUMMARY.md`, `BASALT_INTEGRATION_FIXES.md`
-   describe the same dead architecture and are candidates for removal too —
-   not deleted yet (no approval).
+   (same dead architecture) were deleted in the same pass. Everything stays
+   recoverable from git history (commits 358f036/0ace797).
 4. **Preset fix on the Andreas machine** — `~andreas/.llauncher/presets.json`
    is not writable by hermes; the Basalt preset's `custom_commands` must
    contain server flags (`--port`, `--kv`, `--ple-io`, `--vision dynamic`,
