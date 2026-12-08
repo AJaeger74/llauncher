@@ -24,6 +24,12 @@ class GPUMonitor(QThread):
         nicht aus dem --host-Slider (der ist llama.cpp-spezifisch).
         llama.cpp-only Felder (kv_bpv, shed_offer, spec_type) fehlen bei
         Basalt; die GUI-Anzeige lässt sie über ihre Defaults weg.
+
+    Welcher Zweig beim Parsing greift, entscheidet der PAYLOAD
+    (ctx_used = Basalt-Marker), nicht der UI-Zustand: Der Monitor soll
+    den laufenden Server abbilden — auch wenn er extern gestartet wurde
+    und im GUI ein anderes (oder kein) Modell gewählt ist. Die
+    UI-Erkennung (_is_basalt) bestimmt nur, woher Port/Host kommen.
     """
 
     gpu_update = pyqtSignal(dict)
@@ -89,6 +95,21 @@ class GPUMonitor(QThread):
             pass
         return host, port
 
+    @staticmethod
+    def _looks_like_basalt_slots(slots: list) -> bool:
+        """Basalt-/slots-Erkennung über den Payload selbst.
+
+        Basalt setzt ctx_used in JEDE Slot-Zeile (service.py; auch das
+        Web-Dashboard liest s.ctx_used) — llama.cpp-/slots kennt dieses
+        Feld nicht. Damit hängt das Parsing nicht am UI-Zustand: ein
+        extern gestarteter Basalt-Server wird korrekt ausgewertet, auch
+        wenn im GUI ein anderes (oder kein) Modell gewählt ist.
+        """
+        try:
+            return any(isinstance(s, dict) and "ctx_used" in s for s in slots)
+        except Exception:
+            return False
+
     def _get_slots_url(self):
         """Slots-URL bauen: Basalt aus Custom-Commands, llama.cpp aus --host-Slider."""
         if self._is_basalt():
@@ -124,7 +145,10 @@ class GPUMonitor(QThread):
             slots = json.loads(result.stdout)
             if not slots or not isinstance(slots, list):
                 return None
-            if self._is_basalt():
+            # Schema-Zweig nach dem Payload wählen, nicht nach UI-Zustand
+            # (ctx_used-Marker): der Monitor soll den laufenden Server
+            # abbilden, auch wenn er extern gestartet wurde.
+            if self._looks_like_basalt_slots(slots):
                 return self._parse_basalt_slots(slots)
             return self._parse_llama_slots(slots)
         except Exception:

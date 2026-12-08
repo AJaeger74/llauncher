@@ -9,6 +9,7 @@ unveränderten llama.cpp-Parsing-Pfad.
 Run with: .venv/bin/python test_gpu_monitor_basalt.py
 """
 
+import json
 import os
 import unittest
 
@@ -173,6 +174,43 @@ class TestLlamaSlotsParsing(unittest.TestCase):
         self.assertEqual(result["shed_offer"], 3)
         self.assertEqual(result["spec_type"], "draft")
         self.assertTrue(result["any_processing"])
+
+
+class TestSchemaSniffing(unittest.TestCase):
+    """Der Parsing-Zweig hängt am Payload (ctx_used-Marker), nicht am
+    UI-Zustand — der Monitor soll auch einen extern gestarteten
+    Basalt-Server korrekt auswerten, wenn im GUI kein Basalt-Modell
+    gewählt ist."""
+
+    def test_marker_detection(self):
+        self.assertTrue(GPUMonitor._looks_like_basalt_slots(BASALT_SLOTS))
+        self.assertFalse(GPUMonitor._looks_like_basalt_slots(LLAMA_SLOTS))
+
+    def _query_with_payload(self, payload, window=None):
+        from unittest.mock import patch, Mock
+        import gpu_monitor as gm
+        fake = Mock()
+        fake.returncode = 0
+        fake.stdout = json.dumps(payload)
+        monitor = gm.GPUMonitor()
+        monitor._window = window
+        with patch.object(gm.subprocess, "run", return_value=fake):
+            result = monitor._query_slots()
+        self.assertIsNotNone(result)
+        return result
+
+    def test_basalt_payload_even_without_basalt_ui_state(self):
+        # GUI sagt llama.cpp (exe llama-server, gguf-Modell) — der Payload
+        # entscheidet: Basalt-Felder werden ausgewertet.
+        win = FakeWindow(exe="llama-server", model="/models/q.gguf")
+        result = self._query_with_payload(BASALT_SLOTS, window=win)
+        self.assertEqual(result["used_tokens"], 62954)
+        self.assertNotIn("kv_bpv", result)
+
+    def test_llama_payload_without_window(self):
+        result = self._query_with_payload(LLAMA_SLOTS)
+        self.assertEqual(result["used_tokens"], 125)
+        self.assertIn("kv_bpv", result)
 
 
 if __name__ == "__main__":
