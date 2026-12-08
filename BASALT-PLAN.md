@@ -83,6 +83,102 @@ section), not GGUF. The model is passed as a **positional argument** after
 
 ---
 
+## Parameter Mapping: llama.cpp <-> Basalt
+
+Surveyed 2026-12-08 against `basalt serve --help` v0.7.0, `bin/basalt
+--list-flags`, the Basalt docs (`docs/running.md`, `docs/configuration/`) and
+the live server on :8080. Baseline: `params.py` (the managed llama.cpp
+parameters).
+
+### Decision: Basalt mode shows Basalt's own parameter names
+
+Do not relabel llama.cpp controls for Basalt. In particular **-np and
+--max-running are NOT equated** (name alike, semantics differ — see below);
+mapping the -np slider onto --max-running would mislead. In Basalt mode the
+UI should simply show Basalt's parameter designations (--max-running,
+--temperature, ...) with Basalt's own names and semantics.
+
+Current wiring: only -c -> --max-context (0608dd2). `command_builder.py`
+returns early for Basalt before the llama.cpp param loop, so no other slider
+reaches Basalt — everything else runs through the custom-commands field.
+
+### -np vs. --max-running — why they stay separate
+
+- llama.cpp: -c is the TOTAL context and is divided by -np (n_ctx_slot =
+  n_ctx / n_parallel; buun fork, verbatim: "-np 2 + MTP -> n_ctx/4 per
+  slot"). More slots = less context per slot.
+- Basalt: --max-context is PER CONVERSATION. Every slot can reach the whole
+  --max-context; slots come from a KV pool that grows with the conversation
+  (vLLM-style, up to 64). Raising --max-running does not shrink per-slot
+  context; it raises pool pressure (preemption/parking when the pool runs
+  short).
+- Ranges: llauncher slider -1..8 (default -1 = auto); Basalt 1..64 (default =
+  the model's most). -1 has no Basalt equivalent (it would mean "omit the
+  flag"). GLM and ERNIE refuse slot flags (run one slot).
+- Overflow: Basalt queues in arrival order (FCFS), like llama.cpp when all
+  slots are busy.
+- --no-kv-pool: each of >=2 slots gets a fixed own KV for the whole
+  --max-context (N times the KV cost) — closest to llama's per-slot model,
+  but still full context per slot, not divided.
+
+### Mapped pairs (semantically correct, currently unwired)
+
+Basalt's sampling flags are server defaults for requests that leave them out
+("over the model file's") — the same role llama.cpp server flags play, so
+these mappings are semantically sound:
+
+| llauncher (llama.cpp) | Basalt | Note |
+|----------------------|--------|------|
+| -c | --max-context | wired (0608dd2); llama divides -c by -np, Basalt is per conversation |
+| --top-p | --top-p | same name |
+| --top-k | --top-k | same name |
+| --min-p | --min-p | same name |
+| --temp | --temperature | name differs |
+| --repeat-penalty | --repetition-penalty | name differs |
+| --cache-type-k / --cache-type-v | --kv | COMBINED in Basalt; value sets differ (Basalt: int8/fp8/nvfp4/fp16 per model; llama: f16/q8_0/q4_0/...) |
+| --host / --port | --host / --port | both default 8080; Basalt currently custom-commands only |
+| -np | (not mapped) | see decision above; Basalt mode shows --max-running itself |
+
+### No Basalt counterpart
+
+- **-n (max tokens)**: Basalt decides per request (`max_tokens`; 0/-1 = rest
+  of context). No server-default flag; the engine flag --max-new (default 16)
+  is not used by the server.
+- **-t (threads)**: none — GPU engine. --prefill-cpu-share is a
+  Flash-Next-specific CPU share for prompt experts, not threads.
+- **-b (batch)**: closest is engine flag --prefill CHUNK (prompt chunking);
+  concurrent serving runs over --max-running.
+- **-ngl (GPU layers)**: none. Placement via --gpu, --gpu-mode
+  (peer/split/tensor/pool), --gpu-share, --expert-cache, --resident-experts,
+  --vram-reserve-mib — a "which devices, how split" concept, not layer
+  count. Loose relatives: --main-gpu/--split-mode/--tensor-split.
+- **--flash-attn**: not among Basalt's flags (internal).
+- **--slot-save-path**: none; loose relative conversation-cache-dir (parked
+  conversations), different mechanism.
+- **mmproj field (vision)**: Basalt takes vision from the pack itself:
+  --vision off|dynamic|cpu|GPU#.
+
+### Basalt flags with a llama.cpp twin that llauncher's UI does not manage
+
+Candidates for the custom-commands field (or a future Basalt-mode UI):
+--seed (<-> -s), --presence-penalty, --frequency-penalty (same names),
+--alias (<-> -a), --api-key/--api-key-file (same names), --cors-origin
+(<-> --cors-origins), --xtc-threshold/--xtc-probability (same names),
+--typical (<-> --typical-p), --dynatemp-min/max/exponent (<->
+--dynatemp-range/--dynatemp-exp, different shape), --tfs (<-> tfs_z
+sampler). Counter-example: --mirostat — llama.cpp has it, Basalt refuses it
+with a 400.
+
+### Engine-flag level (`bin/basalt --list-flags`; server pass-through or --config)
+
+--spec/--mtp-max-t/--mtp-window (speculative decoding; llama-fork pendant:
+--spec-draft-n-max), --rope-scaling/--rope-freq-base/--yarn-* (Basalt uses
+"llama.cpp's types and names" verbatim), --prompt-cache (checkpoints),
+--control-vector*, --kv-pool/--no-pool, --greedy, --reproducible,
+--stall-seconds.
+
+---
+
 ## Delivered (checklist)
 
 - [x] Basalt server integration: command construction, start, stop, adopt (f7aa013, 0ace797, 358f036)
@@ -155,6 +251,11 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
    is not verifiable on this host (documented limitation).
 6. **Merge to `main`** — branch is green and self-contained; merge when the
    open documentation items are done.
+7. **Basalt-mode UI** — per the mapping decision above: show Basalt's own
+   parameter designations in Basalt mode (instead of relabeling llama.cpp
+   controls); -np and --max-running stay separate. Sampling sliders
+   (--top-p/--top-k/--min-p/--temp/--repeat-penalty) are the low-risk first
+   step if wiring is ever wanted.
 
 ---
 
@@ -173,6 +274,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 |---------|------|--------|---------|
 | 1.0 | 2026-12-06 | Hermes | Initial draft (speculative phase plan) |
 | 2.0 | 2026-12-08 | Hermes | Rewritten to match implemented state; test results verified; open items from TODO.md consolidated |
+| 2.1 | 2026-12-08 | Hermes | Added parameter-mapping survey (llama.cpp <-> Basalt) and the decision: Basalt mode shows Basalt's own parameter names; -np and --max-running are not equated |
 
 ---
 
