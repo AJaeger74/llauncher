@@ -279,7 +279,9 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
      model-file defaults stay in effect. Custom-field entries for
      slider-supplied flags are deduped (slider wins) — Basalt mode only.
    - Basalt-only row (`BASELT_ONLY_PARAMS`, hidden in llama.cpp mode): the
-     KV combo `--kv`. Options are parsed from the Basalt binary's `--help`
+     KV combo `--kv`, built right after Context Size (`-c`) so it sits
+     between Context Size and Temperature in Basalt mode. Options are
+     parsed from the Basalt binary's `--help`
      (`update_basalt_kv_options`; fallback list in
      `BASELT_PARAM_DEFINITIONS`). Send is deviation-only — the combo at
      default `fp16` sends nothing, so each pack's model-specific KV

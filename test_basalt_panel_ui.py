@@ -136,6 +136,18 @@ def main():
                   and kv_combo.itemText(0) == 'fp16'
                   and 'nvfp4' in [kv_combo.itemText(i) for i in range(kv_combo.count())],
                   [kv_combo.itemText(i) for i in range(kv_combo.count())] if kv_combo else None)
+            # Zeilen-Reihenfolge: KV-Combo direkt hinter Context Size — im
+            # Basalt-Modus damit sichtbar zwischen Context Size und
+            # Temperature (die llama-only-Zeilen dazwischen sind ausgeblendet)
+            row_keys = list(window.param_row_widgets.keys())
+            check("kv row built right after -c",
+                  '--kv' in row_keys and row_keys.index('--kv') == row_keys.index('-c') + 1,
+                  str(row_keys[:5]))
+            ctx_y = window.param_row_widgets['-c']['label'].y()
+            kv_y = window.param_row_widgets['--kv']['label'].y()
+            temp_y = window.param_row_widgets['--temp']['label'].y()
+            check("kv row visually between Context Size and Temperature",
+                  ctx_y < kv_y < temp_y, f"y: ctx={ctx_y} kv={kv_y} temp={temp_y}")
 
             # 2) Sampling-Sliderabweichung -> Basalt-Flag im Command
             # (Edit-Widget liegt in param_sliders, nicht in param_row_widgets)
