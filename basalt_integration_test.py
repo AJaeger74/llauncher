@@ -429,6 +429,9 @@ class TestCircuitBreaker(unittest.TestCase):
         self.assertEqual(breaker.state, "OPEN")
         
         # Next call should raise CircuitBreakerOpenError
+        def successful_operation():
+            return "success"
+        
         with self.assertRaises(CircuitBreakerOpenError):
             breaker.call(successful_operation)
     
@@ -565,6 +568,9 @@ class TestHealthMonitor(unittest.TestCase):
         mock_process.poll.return_value = None  # Process is running
         
         monitor = HealthMonitor(process=mock_process)
+        # Keep the test hermetic: the API check must not depend on a live
+        # server or on 'requests' being installed (it is not a dependency).
+        monitor._check_api_endpoint = lambda: HealthCheck("api_endpoint", True)
         status = monitor.check()
         
         self.assertTrue(status.healthy)
