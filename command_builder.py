@@ -192,6 +192,32 @@ def update_engine_param_ui(window) -> None:
                         widget.setVisible(visible)
                     except Exception:
                         pass
+        # 3) Directory-Feld + Header: Im Basalt-Modus zeigt das Feld den
+        #    Basalt-Installations-Root (Header "Basalt directory"), im
+        #    llama.cpp-Modus llama_cpp_path. Reine Anzeige — die echte
+        #    Binary-Aufloesen bleibt in resolve_basalt()/get_binary_path().
+        header = getattr(window, "exe_dir_header", None)
+        exe_line = getattr(window, "exe_line", None)
+        if header is not None or exe_line is not None:
+            try:
+                from i18n import I18nManager
+                _gettext = I18nManager.get_instance().gettext
+            except Exception:
+                _gettext = lambda key: key
+            if header is not None:
+                try:
+                    header.setText(_gettext(
+                        "lbl_basalt_directory" if basalt else "lbl_exe_directory"))
+                except Exception:
+                    pass
+            if exe_line is not None:
+                try:
+                    if basalt:
+                        exe_line.setText(basalt_display_root(window))
+                    else:
+                        exe_line.setText(str(getattr(window, "llama_cpp_path", "") or ""))
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -263,6 +289,24 @@ def _basalt_root(model_path: str = "", configured_binary: "str | None" = None):
         except OSError:
             continue
     return None
+
+
+def basalt_display_root(window) -> str:
+    """Anzeigewert fuer das Directory-Feld im Basalt-Modus: Installations-Root.
+
+    Prioritaet: window.basalt_path (config-Key `basalt_path`; Binary
+    `<root>/bin/basalt` -> `<root>`, Verzeichnis bleibt wie gesetzt),
+    sonst aus dem Modellpfad abgeleiteter Root
+    (<root>/models/X.basalt -> <root>), sonst leerer String.
+    """
+    configured = getattr(window, "basalt_path", None)
+    if configured:
+        p = Path(configured)
+        if p.is_file() and p.parent.name == "bin":
+            return str(p.parent.parent)
+        return str(p)
+    root = _basalt_root(getattr(window, "selected_model", "") or "", None)
+    return str(root) if root else ""
 
 
 def resolve_basalt(window) -> dict:

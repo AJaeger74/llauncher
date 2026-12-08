@@ -191,14 +191,24 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     if hasattr(window, 'mmproj_line'):
         window.mmproj_line.setText("")
 
-    # Pfade setzen (volle Pfade!)
-    llama_path = preset.get("llama_cpp_path", str(Path.home() / "llama.cpp"))
-    
-    window.llama_cpp_path = llama_path
-    
-    # UI-Textfelder aktualisieren
-    if Path(llama_path).exists():
-        window.exe_line.setText(llama_path)
+    # Pfade setzen (volle Pfade!). Basalt-Presets tragen den
+    # Installations-Root unter `basalt_path` statt `llama_cpp_path` —
+    # dann bleibt llama_cpp_path unangetastet (es gehört zum
+    # llama.cpp-Modus). Die Anzeige im Directory-Feld setzt am Ende
+    # update_engine_param_ui() (Basalt-Root aus basalt_path/Modellpfad).
+    preset_basalt_path = preset.get("basalt_path")
+    preset_model = str(preset.get("selected_model", "") or "")
+    if preset_basalt_path or preset_model.lower().endswith(".basalt"):
+        if preset_basalt_path:
+            window.basalt_path = preset_basalt_path
+    else:
+        llama_path = preset.get("llama_cpp_path", str(Path.home() / "llama.cpp"))
+
+        window.llama_cpp_path = llama_path
+
+        # UI-Textfelder aktualisieren
+        if Path(llama_path).exists():
+            window.exe_line.setText(llama_path)
     
     model_dir = preset.get("model_directory", str(Path.home() / "models"))
     if Path(model_dir).exists():

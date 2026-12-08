@@ -233,6 +233,9 @@ def build_llauncher_ui(window):
     exe_path_header = QLabel(gettext("lbl_exe_directory"))
     exe_path_header.setAlignment(Qt.AlignmentFlag.AlignVCenter)
     exe_path_header.setStyleSheet("margin-top: 8px;")
+    # Referenz fürs Engine-switching (command_builder.update_engine_param_ui):
+    # im Basalt-Modus wird der Header auf "Basalt directory" umgeschaltet.
+    window.exe_dir_header = exe_path_header
     
     paths_layout.addRow(exe_path_header, exe_row)
     paths_layout.addRow(model_label, model_row)

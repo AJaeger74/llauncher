@@ -568,6 +568,22 @@ class llauncher(QMainWindow):
         self.custom_cmd_edit.setText('\n'.join(lines))
 
     def browse_llama_dir(self):
+        from command_builder import is_basalt_model, basalt_display_root
+        if is_basalt_model(self):
+            # Basalt-Modus: Installations-Root waehlen (enthaelt bin/basalt).
+            # Der Wert geht nach basalt_path — NICHT nach llama_cpp_path.
+            start = basalt_display_root(self) or str(Path.home())
+            dialog = QFileDialog(self, "Basalt-Verzeichnis wählen", start)
+            dialog.setFileMode(QFileDialog.FileMode.Directory)
+            if dialog.exec():
+                selected_paths = dialog.selectedFiles()
+                if selected_paths:
+                    path = selected_paths[0]
+                    self.basalt_path = path
+                    save_config({"basalt_path": path})
+                    self.exe_line.setText(path)
+                    self.on_param_changed()
+            return
         dialog = QFileDialog(self, "llama.cpp Verzeichnis wählen", self.llama_cpp_path)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         if dialog.exec():

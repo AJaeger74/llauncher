@@ -187,6 +187,9 @@ Full status and the llama.cpp ↔ Basalt parameter mapping: `BASALT-PLAN.md`.
 
 - Alternatively, set `basalt_path` in `~/.llauncher/config.json` (accepts the
   binary or the installation root). Fallback: `basalt` from PATH.
+- Basalt presets store the installation root under `basalt_path` instead of
+  `llama_cpp_path` (the GUI directory field switches to "Basalt directory"
+  in Basalt mode; re-saving a preset migrates the key).
 - Basalt mode activates when the selected model ends in `.basalt` or the
   selected executable is named `basalt`.
 
@@ -212,6 +215,10 @@ The model is a positional argument — never `-m`/`--model`.
   by `-np`, while Basalt's `--max-context` is per conversation (slots come
   from a KV pool that grows with the conversation). Basalt concurrency is
   configured through the custom-commands field.
+- The directory field switches to **Basalt directory** and shows the Basalt
+  install root (from `basalt_path`, else derived from the model path; the
+  binary lives at `<root>/bin/basalt`). Browse in Basalt mode selects the
+  install root and stores it as `basalt_path`.
 
 ### Custom-Commands Convention
 

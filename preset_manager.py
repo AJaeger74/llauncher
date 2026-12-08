@@ -31,6 +31,25 @@ gettext = I18nManager.get_instance().gettext
 from storage import load_presets, save_benchmarks, load_benchmarks, save_presets
 
 
+def _preset_is_basalt(window, selected_model: str = "") -> bool:
+    """Basalt-Preset? — Live-GUI-Zustand (exe/Modell) oder der gespeicherte
+    Modellpfad (.basalt)."""
+    from command_builder import is_basalt_model
+    return is_basalt_model(window) or str(selected_model or "").lower().endswith(".basalt")
+
+
+def _switch_preset_to_basalt(preset: dict, window) -> None:
+    """Basalt-Presets speichern den Installations-Root unter `basalt_path`
+    statt `llama_cpp_path` (Nutzer-Konvention, 2026-12-08). Der Root kommt
+    aus window.basalt_path oder wird aus dem Modellpfad abgeleitet; das
+    Binary liegt unter <root>/bin/basalt."""
+    from command_builder import basalt_display_root
+    preset.pop("llama_cpp_path", None)
+    root = basalt_display_root(window)
+    if root:
+        preset["basalt_path"] = root
+
+
 def save_active_preset(window):
     """Save current config as preset to ~/.llauncher/presets.json"""
     from storage import CONFIG_DIR
@@ -45,6 +64,10 @@ def save_active_preset(window):
     
     name = config.get("preset_name", "Unnamed")
     preset = {"name": name, **preset_data}
+    
+    # Basalt-Presets: Installations-Root als `basalt_path` statt `llama_cpp_path`
+    if _preset_is_basalt(window, config.get("selected_model", "")):
+        _switch_preset_to_basalt(preset, window)
     
     # Immer selected_exe aus Config mitnehmen (falls vorhanden)
     selected_exec = config.get("selected_executable") or config.get("selected_exe")
@@ -158,6 +181,10 @@ def show_preset_save_dialog(window, param_sliders, PARAM_DEFINITIONS,
             "mmproj_path": mmproj_path,
             "params": {},
         }
+
+        # Basalt-Presets: Installations-Root als `basalt_path` statt `llama_cpp_path`
+        if _preset_is_basalt(window, selected_model):
+            _switch_preset_to_basalt(preset, window)
 
         # Skip-Flag für Launch-Commands (config.json) aus der Checkbox
         preset["skip_launch_cmds"] = skip_launch_cmds_cb.isChecked()

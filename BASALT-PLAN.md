@@ -186,6 +186,7 @@ with a 400.
 - [x] Basalt server integration: command construction, start, stop, adopt (f7aa013, 0ace797, 358f036)
 - [x] Basalt process detection incl. engine-child vs. shell-wrapper discrimination (bcc152e)
 - [x] Load Process Args for Basalt: sets `basalt_path`, does not touch `llama_cpp_path`
+- [x] Basalt directory field + `basalt_path` preset key (2026-12-08): the directory field/header switches to "Basalt directory" in Basalt mode and shows the install root (`basalt_path`, else derived from the model path); Browse selects the Basalt root; Basalt presets save the root as `basalt_path` instead of `llama_cpp_path` (save dialog + `save_active_preset`, load via `apply_preset`)
 - [x] Real context length from `.basalt` meta → slider maxima (5304ea7)
 - [x] Context slider → `--max-context` mapping + i18n label (0608dd2)
 - [x] Benchmark fixes: chat-format parsing, exact server timings (373375d), `_metrics` from manager thread (4077666), TPS wall time (639f6df)

@@ -132,6 +132,7 @@
   "lbl_models_label": "Models:",
   "lbl_exe_label": "llama.cpp:",
   "lbl_exe_directory": "llama.cpp directory:",
+  "lbl_basalt_directory": "Basalt directory:",
   "lbl_exe_select": "Detected executables:",
   "msg_select_preset": "Select a preset:",
   "btn_load": "Load",

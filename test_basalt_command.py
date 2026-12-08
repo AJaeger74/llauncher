@@ -452,6 +452,84 @@ def test_llama_mode_custom_flags_untouched():
     assert result == custom, f"llama-mode dedupe must be a no-op: {result}"
 
 
+def test_basalt_display_root():
+    """Directory-Feld im Basalt-Modus zeigt den Installations-Root:
+    basalt_path (Binary -> Root-Ableitung) gewinnt, sonst aus dem
+    Modellpfad abgeleiteter Root; nichts ableitbar -> leerer String."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    # basalt_path als Root -> unveraendert
+    w = make_window(tmp, model, basalt_path=str(root))
+    assert command_builder.basalt_display_root(w) == str(root)
+    # basalt_path als Binary -> Ableitung ueber <root>/bin/basalt
+    w2 = make_window(tmp, model, basalt_path=str(root / "bin" / "basalt"))
+    assert command_builder.basalt_display_root(w2) == str(root)
+    # Kein basalt_path -> aus dem Modellpfad ableiten
+    w3 = make_window(tmp, model)
+    assert command_builder.basalt_display_root(w3) == str(root)
+    # Nichts ableitbar -> leer
+    w4 = make_window(tmp, str(tmp / "loose.basalt"))
+    assert command_builder.basalt_display_root(w4) == ""
+
+
+def test_dir_field_and_header_switch_with_engine():
+    """Das Directory-Feld schaltet im Basalt-Modus den Header auf
+    'Basalt directory' und zeigt den Installations-Root; im llama.cpp-Modus
+    zurueck auf llama_cpp_path."""
+    from command_builder import update_engine_param_ui
+    from i18n import I18nManager
+    I18nManager.get_instance().load_language("en")
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model, basalt_path=str(root))
+    header = FakeLabel("")
+    line = FakeLabel(window.llama_cpp_path)
+    window.exe_dir_header = header
+    window.exe_line = line
+    # Basalt-Modus
+    update_engine_param_ui(window)
+    assert header.text() == "Basalt directory:", repr(header.text())
+    assert line.text() == str(root), repr(line.text())
+    # llama.cpp-Modus
+    window.selected_model = str(tmp / "x.gguf")
+    update_engine_param_ui(window)
+    assert header.text() == "llama.cpp directory:", repr(header.text())
+    assert line.text() == window.llama_cpp_path, repr(line.text())
+
+
+def test_save_active_preset_basalt_uses_basalt_path():
+    """Basalt-Presets speichern den Installations-Root unter `basalt_path`
+    statt `llama_cpp_path` (Nutzer-Konvention, 2026-12-08)."""
+    import json
+    import storage
+    import preset_manager
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model, basalt_path=str(root))
+    window.custom_cmd_edit = FakeEdit("--port 8080")
+    cfg_dir = tmp / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.json").write_text(json.dumps({
+        "preset_name": "Basalt Test",
+        "llama_cpp_path": str(tmp / "llama.cpp"),
+        "basalt_path": str(root),
+    }))
+    orig_dir, orig_presets = storage.CONFIG_DIR, storage.PRESETS_FILE
+    storage.CONFIG_DIR = cfg_dir
+    storage.PRESETS_FILE = cfg_dir / "presets.json"
+    try:
+        preset_manager.save_active_preset(window)
+        presets = json.loads((cfg_dir / "presets.json").read_text())
+    finally:
+        storage.CONFIG_DIR, storage.PRESETS_FILE = orig_dir, orig_presets
+    entry = presets.get("Basalt Test", {})
+    assert "llama_cpp_path" not in entry, f"llama_cpp_path darf nicht gespeichert werden: {entry}"
+    assert entry.get("basalt_path") == str(root), f"got {entry}"
+
+
 def main():
     tests = [(k, v) for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]

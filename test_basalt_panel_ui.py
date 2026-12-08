@@ -115,6 +115,15 @@ def main():
             )
             check("non-llama-only rows stay visible", visible_ok)
 
+            # 1c) Directory-Feld: Header zeigt "Basalt-Verzeichnis", das Feld
+            #     den Installations-Root (aus dem Modellpfad abgeleitet)
+            check("dir header switches to Basalt directory",
+                  window.exe_dir_header.text() == "Basalt-Verzeichnis:",
+                  window.exe_dir_header.text())
+            check("dir field shows Basalt install root",
+                  window.exe_line.text() == str(install),
+                  window.exe_line.text())
+
             # 2) Sampling-Sliderabweichung -> Basalt-Flag im Command
             # (Edit-Widget liegt in param_sliders, nicht in param_row_widgets)
             temp_sliders = window.param_sliders.get('--temp')
@@ -156,6 +165,12 @@ def main():
                 for k in BASELT_HIDDEN_PARAMS if k in rows
             )
             check("llama-only rows visible again", visible_back)
+            check("dir header back to llama.cpp directory",
+                  window.exe_dir_header.text() == "llama.cpp Verzeichnis:",
+                  window.exe_dir_header.text())
+            check("dir field back to llama_cpp_path",
+                  window.exe_line.text() == window.llama_cpp_path,
+                  window.exe_line.text())
 
             # Debug-Panel zeigt Engine-Marker im Basalt-Modus noch einmal
             window.model_combo.setCurrentIndex(idx)
@@ -164,6 +179,28 @@ def main():
             debug_text = window.debug_text.toPlainText()
             check("debug panel shows 'Engine: basalt serve'",
                   'Engine: basalt serve' in debug_text, debug_text[:300])
+
+            # 4) Basalt-Preset-Load: `basalt_path` -> window.basalt_path,
+            #    Directory-Feld zeigt den Root; llama_cpp_path bleibt
+            #    unangetastet (Basalt-Presets tragen keinen llama_cpp_path)
+            llama_path_before = window.llama_cpp_path
+            from storage import apply_preset
+            window.basalt_path = None
+            apply_preset(window, {
+                "name": "E2E Basalt",
+                "basalt_path": str(install),
+                "model_directory": str(install / "models"),
+                "selected_model": str(basalt_model),
+                "params": {},
+            })
+            app.processEvents()
+            check("apply_preset sets basalt_path",
+                  window.basalt_path == str(install), str(window.basalt_path))
+            check("apply_preset shows Basalt root in dir field",
+                  window.exe_line.text() == str(install), window.exe_line.text())
+            check("apply_preset leaves llama_cpp_path untouched",
+                  window.llama_cpp_path == llama_path_before,
+                  f"{window.llama_cpp_path} != {llama_path_before}")
         finally:
             window.close()
             app.processEvents()
