@@ -1,414 +1,178 @@
-# Basalt Integration Plan
+# Basalt Integration — Status & Plan
 ## llauncher / Basalt v0.7.0
 
-**Author:** Hermes  
-**Date:** 2026-12-06  
-**Status:** Draft
+**Author:** Hermes
+**Date:** 2026-12-06 (original draft), updated 2026-12-08
+**Status:** Implemented — branch `basalt-integration` (22 commits ahead of `main`), core complete and tested
 
 ---
 
 ## Executive Summary
 
-This document outlines the integration plan for Basalt v0.7.0 (a local inference engine) into llauncher's orchestration framework. Basalt provides a lightweight, configurable server for large language models with support for multiple model families including Qwen, DeepSeek, Gemma, and GLM.
+Basalt v0.7.0 is a local inference engine with an OpenAI-compatible API
+(`/v1/completions`, `/v1/chat/completions`) and its own CLI:
+
+```
+basalt serve <root>/models/NAME.basalt [--python <root>/.venv/bin/python3] [server args...]
+```
+
+The integration is **complete for the core workflow**: model selection,
+command construction, start/stop, process adoption, benchmarking, GPU/slot
+monitoring and preset support. Everything runs on branch `basalt-integration`;
+`main` is untouched.
+
+The original draft of 2026-12-06 (config-JSON templates, Prometheus metrics
+module, six-week phase plan) was **superseded**: the implementation took a
+leaner CLI-based route and shipped without those pieces. See "Deviations"
+below.
 
 ---
 
-## Current State Analysis
+## Actual Architecture
 
-### Basalt Structure
-```
-basalt-v0.7.0-linux-x64/
-├── serve/
-│   ├── api/
-│   │   ├── openai.py        # OpenAI-compatible API endpoints
-│   │   └── anthropic.py     # Anthropic-compatible API endpoints
-│   ├── models/
-│   │   ├── deepseek41.py    # DeepSeek model family
-│   │   ├── ernie55.py       # ERNIE model family
-│   │   ├── gemma4.py        # Gemma model family
-│   │   └── glm5next.py      # GLM model family
-│   ├── engine/
-│   │   ├── process.py       # Process management
-│   │   ├── flags.py         # CLI flags configuration
-│   │   └── console.py       # Console output handling
-│   ├── config.py            # Configuration management
-│   ├── service.py           # Service lifecycle
-│   └── startup.py           # Startup sequences
-├── tools/
-│   ├── tokenizer.py         # Tokenizer utilities
-│   └── model_file.py        # Model file handling
-├── web/
-│   ├── app.css              # Web interface styles
-│   └── app.js               # Web interface logic
-└── README.md                # Documentation
-```
+Basalt models are `.basalt` files (BASALTMF container with a JSON `meta`
+section), not GGUF. The model is passed as a **positional argument** after
+`basalt serve` — not via llama.cpp's `-m` flag. Verified against
+`basalt --help` v0.7.0.
 
-### Key Features
-- **Multiple Model Families:** Qwen, DeepSeek, Gemma, GLM support
-- **API Compatibility:** OpenAI and Anthropic API formats
-- **Configuration:** JSON-based configuration with CLI support
-- **Monitoring:** Built-in health checks and metrics
-- **Process Management:** Graceful startup and shutdown
+| Concern | Module |
+|---------|--------|
+| Engine detection, command building, root resolution | `command_builder.py` (`is_basalt_model`, `_basalt_root`, `resolve_basalt`) |
+| `.basalt` meta parsing, real context length | `basalt_utils.py` (`read_basalt_meta`, `read_basalt_context_length`, `read_model_context_length`) |
+| Process detection/args loading, Basalt root from model path | `process_runner.py` (`find_llama_processes`, `_find_basalt_root`, `read_and_apply_running_args`) |
+| Context slider → `--max-context`, label via i18n | `command_builder.py` |
+| Slot/CTX monitoring | `gpu_monitor.py` (`_looks_like_basalt_slots`, `_parse_basalt_slots`, `_basalt_host_port`) |
+| Benchmarks (HTTP, streaming, reasoning_effort) | `http_benchmark_thread.py`, `benchmark_manager.py` |
+| Server log tailing (file-based, survives GUI close, adopts external servers) | `process_runner.py` log tailer + `llauncher.py` |
+| Preset preview for `.basalt` models | `preset_manager.py` (`show_preset_args`) |
+| Model inspector metadata for `.basalt` packs | `model_inspector.py` |
 
----
+### Key design decisions
 
-## Integration Architecture
-
-### Component Mapping
-
-| Basalt Component | llauncher Integration |
-|------------------|----------------------|
-| CLI (bin/basalt) | launch_cmd |
-| Config JSON | params system |
-| Model files | model registry |
-| Server | health checks |
-| Metrics | monitoring |
-
-### Configuration Schema
-
-```yaml
-# llauncher configuration format
-profiles:
-  basalt-qwen:
-    engine: basalt
-    launch_cmd: "basalt serve --config {{config_file}}"
-    params:
-      model_family: qwen
-      n_ctx: 4096
-      n_batch: 512
-      n_gpu_layers: -1
-      gpu_mode: tensor
-    health_check:
-      endpoint: "/health"
-      interval: 30s
-      timeout: 5s
-    metrics:
-      enabled: true
-      format: prometheus
-```
+- **Engine detection** (`is_basalt_model`): model path ends in `.basalt`, or
+  the selected executable is named `basalt`.
+- **Binary resolution** (`resolve_basalt`): `window.basalt_path` (config key
+  `basalt_path`, accepts binary or install root) → `<root>/bin/basalt` derived
+  from the model path → `basalt` on PATH → bare `basalt`. `--python` is only
+  appended when `<root>/.venv/bin/python3` exists.
+- **Context**: the Context Size slider maps to `--max-context` for Basalt
+  models; its maximum comes from the real trained context length in the
+  `.basalt` meta section (not a GGUF header). An older `--max-context` entry
+  in the custom-commands field is deduped away — the slider value wins.
+- **Slot monitoring**: Basalt 0.7.0 exposes `/slots` with a llama.cpp-like
+  schema but different field names (`prompt_tokens`, `generated`, `ctx_used`).
+  The parse branch is decided by **payload schema** (`_looks_like_basalt_slots`
+  via the `ctx_used` marker), not UI state — so an externally started Basalt
+  server is handled correctly even without a `.basalt` model selected in the
+  GUI. CX aggregates over **all** slots (Basalt spreads requests over ~64
+  concurrency slots; slot 0 is not necessarily the active one) and counts the
+  KV cache held by idle slots (`ctx_used`), which is the real occupancy
+  between turns. Host/port come from the custom-commands field (`--port`,
+  `--host`), since the `--host` slider is llama.cpp-specific; wildcard bind
+  addresses map to `localhost`.
+- **Server log**: output is fed from `~/.llauncher/server.log` (the child
+  owns the fd), not a GUI-owned pipe — the log survives closing the GUI, and
+  after a GUI restart the tailer replays + follows the log of an adopted
+  still-running server. GUI-close detach is intentional, not a crash.
+- **Benchmarks**: HTTP `/v1/completions` with streaming; chat-format response
+  parsing; exact server timings; `reasoning_effort` = `max` for Basalt models;
+  TPS measured as real wall time in both standard and streaming mode.
+- **Ready detection**: the Basalt ready line (`[server] ready http://...`)
+  triggers the same load-signal path as llama.cpp's `listening on` /
+  `all slots are idle`, including `launch_cmd_finish`.
 
 ---
 
-## Implementation Phases
+## Delivered (checklist)
 
-### Phase 1: Discovery & Analysis (Week 1)
+- [x] Basalt server integration: command construction, start, stop, adopt (f7aa013, 0ace797, 358f036)
+- [x] Basalt process detection incl. engine-child vs. shell-wrapper discrimination (bcc152e)
+- [x] Load Process Args for Basalt: sets `basalt_path`, does not touch `llama_cpp_path`
+- [x] Real context length from `.basalt` meta → slider maxima (5304ea7)
+- [x] Context slider → `--max-context` mapping + i18n label (0608dd2)
+- [x] Benchmark fixes: chat-format parsing, exact server timings (373375d), `_metrics` from manager thread (4077666), TPS wall time (639f6df)
+- [x] `reasoning_effort` detection for Basalt + regression test (eafa700)
+- [x] GPU monitor `/slots` support: engine detection, field mapping, all-slot aggregation (d30dfb5), `_window` wiring (a897823), payload-schema branch (27de490), held-context occupancy in CX (49dbb37 → d781d22)
+- [x] File-based server.log tailing, adopted-server log replay (6a68705, 23860d6), intentional detach marking (9d8ee6b)
+- [x] Preset preview command for `.basalt` models (1edbd73)
+- [x] Version fingerprint in debug output (91b2604)
+- [x] Quote-aware custom-command parsing (7f42d5b)
+- [x] Legacy `test_basalt_integration.py` removed; `basalt_integration_test.py` fixed (b07e230)
 
-#### Objectives
-- Analyze Basalt structure and components
-- Document API endpoints and configuration options
-- Map CLI interface to llauncher parameters
-- Identify integration requirements
+## Test Coverage (verified 2026-12-08, all green)
 
-#### Deliverables
-- [x] Structure analysis complete
-- [x] Configuration schema documented
-- [ ] CLI parameter mapping defined
-- [ ] API endpoint inventory
+| Suite | Style | Result |
+|-------|-------|--------|
+| `test_basalt_command.py` | script | 11/11 |
+| `test_basalt_context.py` | script | 23/23 |
+| `test_basalt_process.py` | unittest | 5/5 |
+| `test_gpu_monitor_basalt.py` | unittest | 22/22 |
+| `test_basalt_reasoning_effort.py` | script | pass |
+| `test_basalt_integration_complete.py` | script | pass |
+| `test_server_log_tailer.py` | script | pass |
+| `basalt_integration_test.py` | unittest | 53/53 |
 
-### Phase 2: Configuration Templates (Week 2)
-
-#### Objectives
-- Create configuration templates for each model family
-- Define parameter validation schemas
-- Set up environment configuration
-- Document configuration options
-
-#### Deliverables
-- [ ] Qwen configuration template
-- [ ] DeepSeek configuration template
-- [ ] Gemma configuration template
-- [ ] GLM configuration template
-- [ ] Validation schemas
-
-### Phase 3: Engine Integration (Week 3)
-
-#### Objectives
-- Implement ProcessEngine wrapper for llauncher
-- Create health check endpoints
-- Set up process lifecycle management
-- Implement metrics collection
-
-#### Deliverables
-- [ ] ProcessEngine integration module
-- [ ] Health check implementation
-- [ ] Metrics collection endpoints
-- [ ] Error handling framework
-
-### Phase 4: Model Management (Week 4)
-
-#### Objectives
-- Implement model file discovery and validation
-- Create model registry integration
-- Set up GGUF format verification
-- Implement model family detection
-
-#### Deliverables
-- [ ] Model discovery service
-- [ ] Family detection logic
-- [ ] Validation scripts
-- [ ] Registry integration layer
-
-### Phase 5: Monitoring & Observability (Week 5)
-
-#### Objectives
-- Implement Prometheus metrics endpoints
-- Set up token throughput tracking
-- Add latency measurement
-- Create error rate monitoring
-
-#### Deliverables
-- [ ] Metrics collection module
-- [ ] Dashboard configuration
-- [ ] Alert definitions
-- [ ] Log aggregation setup
-
-### Phase 6: Testing & Validation (Week 6)
-
-#### Objectives
-- Create unit tests for configuration parsing
-- Implement integration tests for process management
-- Add API endpoint validation tests
-- Set up performance benchmarking
-
-#### Deliverables
-- [ ] Test suite documentation
-- [ ] Benchmarking reports
-- [ ] Performance metrics
-- [ ] Validation checklist
+Run: `.venv/bin/python -m unittest test_basalt_process test_gpu_monitor_basalt basalt_integration_test`
+plus the script-style files directly (`.venv/bin/python test_basalt_command.py` etc.).
 
 ---
 
-## Technical Specifications
+## Deviations from the Original Draft
 
-### Process Management Protocol
+The draft (2026-12-06) proposed a heavier integration that was **not** built:
 
-```
-Start: INFO lines, then READY <ctx> [stop]
-Generation: GEN <max_new> <ids> -> T <id> lines, then DONE
-Batch: BGEN <slot> -> BT <slot> <id>, then BDONE <slot>
-Status: VRAM [mib] -> VRAM k=v
-Control: STOP, QUIT
-```
+| Draft proposal | Outcome |
+|----------------|---------|
+| Config-JSON templates per model family (Qwen/DeepSeek/Gemma/GLM) | Not implemented. Basalt is driven purely via CLI args; llauncher passes server flags through the custom-commands field. |
+| `ProcessEngine` wrapper module | Not implemented as a separate wrapper; lifecycle lives in `process_runner.py`. |
+| Health-check endpoints module | Not needed: Basalt 0.7.0 provides `/health`, `/props`, `/metrics`, `/v1/status`, `/slots` itself; llauncher consumes `/slots` only. (`/stats` does not exist.) |
+| Prometheus metrics collection module | Not implemented. |
+| Circuit breaker / error-handling framework | Exists only in the optional library path (`basalt_integration.py`), not wired into the GUI. |
+| Six-week phase plan | Collapsed into a single integration branch shipped in two days. |
 
-### Health Check Endpoints
+## Open Items / Next Steps
 
-```
-GET /health
-  - Process alive status
-  - Model loaded status
-  - Memory usage
-  - Response time
-
-GET /v1/models
-  - Available models
-  - Model status
-  - Load state
-```
-
-### Metrics Format
-
-```
-# Prometheus format
-basalt_request_count_total
-basalt_request_duration_seconds
-basalt_token_count_total
-basalt_error_count_total
-basalt_memory_usage_bytes
-```
-
----
-
-## Configuration Templates
-
-### Qwen Template
-```json
-{
-  "version": 2,
-  "models": [
-    {
-      "model": "models/Qwen3.8-FN-GGUF/model.gguf",
-      "gpu": "0",
-      "kv": "q4_0"
-    }
-  ],
-  "engine": {
-    "n_ctx": 4096,
-    "n_batch": 512,
-    "n_gpu_layers": -1,
-    "gpu_mode": "tensor"
-  },
-  "server": {
-    "host": "0.0.0.0",
-    "port": 8080
-  }
-}
-```
-
-### DeepSeek Template
-```json
-{
-  "version": 2,
-  "models": [
-    {
-      "model": "models/DeepSeek-V4.1-Flash/model.gguf",
-      "gpu": "0,1",
-      "kv": "q8_0"
-    }
-  ],
-  "engine": {
-    "n_ctx": 8192,
-    "n_batch": 1024,
-    "n_gpu_layers": -1,
-    "gpu_mode": "pipeline"
-  },
-  "server": {
-    "host": "0.0.0.0",
-    "port": 8080
-  }
-}
-```
-
----
-
-## Risk Assessment
-
-### Technical Risks
-
-| Risk | Impact | Probability | Mitigation |
-|------|--------|-------------|------------|
-| Model compatibility issues | High | Medium | Thorough testing across families |
-| Process stability | Medium | Low | Robust error handling and recovery |
-| Performance bottlenecks | Medium | Medium | Benchmarking and optimization |
-| Configuration complexity | Low | Medium | Comprehensive validation |
-
-### Mitigation Strategies
-
-1. **Comprehensive Testing**
-   - Unit tests for all components
-   - Integration tests with real models
-   - Performance benchmarking
-
-2. **Error Handling**
-   - Graceful degradation
-   - Automatic recovery
-   - Detailed logging
-
-3. **Monitoring**
-   - Health check endpoints
-   - Metrics collection
-   - Alert systems
-
----
-
-## Success Criteria
-
-### Functional Requirements
-- [ ] All model families load successfully
-- [ ] API endpoints respond correctly
-- [ ] Health checks operate reliably
-- [ ] Metrics collection works
-- [ ] Error handling and recovery functional
-
-### Performance Requirements
-- [ ] Token generation throughput meets targets
-- [ ] Memory usage within bounds
-- [ ] Response times within acceptable ranges
-- [ ] Concurrent request handling stable
-
-### Integration Requirements
-- [ ] Configuration management intuitive
-- [ ] Monitoring dashboards functional
-- [ ] Documentation complete
-- [ ] Deployment process smooth
-
----
-
-## Timeline
-
-```
-Week 1: Foundation
-├── Environment setup
-├── Basic configuration system
-├── Simple process management
-└── Health check endpoints
-
-Week 2: Core Integration
-├── ProcessEngine wrapper
-├── Model discovery logic
-├── Configuration templates
-└── Error handling
-
-Week 3: Advanced Features
-├── Metrics collection
-├── Load balancing support
-├── Advanced monitoring
-└── Performance optimization
-
-Week 4: Validation and Polish
-├── Comprehensive testing
-├── Documentation
-├── Performance tuning
-└── Deployment preparation
-```
-
----
-
-## Next Steps
-
-1. **Immediate Actions**
-   - Review and approve this plan
-   - Set up development environment
-   - Create initial configuration templates
-
-2. **First Implementation**
-   - Implement ProcessEngine wrapper
-   - Create health check endpoints
-   - Set up basic metrics collection
-
-3. **Testing Phase**
-   - Create test suite
-   - Validate with real models
-   - Performance benchmarking
+1. **README.md does not mention Basalt** — document engine selection, `.basalt`
+   model handling, and the custom-commands convention (server flags only, no
+   engine flags) there.
+2. **`_calibrate_vbr` (llauncher.py) stays llama.cpp-only** — it reads
+   `n_prompt_tokens`/`next_token`/`kv_bpv`. A Basalt variant needs its own
+   concept; Basalt reports MTP draft statistics (`drafts_offered`/
+   `drafts_accepted`) instead of `shed_offer`.
+3. **Optional library path is unused by the GUI** — `basalt_integration.py`,
+   `llauncher_integration.py`, `basalt_examples.py` (config management,
+   circuit breaker, metrics) are imported by nothing in the running app
+   (`llauncher_integration.py` has no importers). Decision needed: keep as an
+   optional library or remove. `basalt_integration_test.py` (53/53) covers
+   `basalt_integration.py` itself.
+4. **Preset fix on the Andreas machine** — `~andreas/.llauncher/presets.json`
+   is not writable by hermes; the Basalt preset's `custom_commands` must
+   contain server flags (`--port`, `--kv`, `--ple-io`, `--vision dynamic`,
+   `--alias <name>`), NOT engine flags (`--serve`, `--grammar`, `--gpu`).
+   `--max-context` no longer belongs there (slider delivers it). Corrected
+   version staged in `/home/hermes/.llauncher/presets.json`.
+5. **macOS / Apple Silicon** — Basalt runs here on Linux only; Mac behavior
+   is not verifiable on this host (documented limitation).
+6. **Merge to `main`** — branch is green and self-contained; merge when the
+   open documentation items are done.
 
 ---
 
 ## References
 
-- Basalt Documentation: `/home/hermes/hermes/dev/llauncher/basalt-analysis/basalt-v0.7.0-linux-x64/README.md`
-- Configuration Schema: `basalt_integration.py`
-- Example Usage: `basalt_examples.py`
-- Test Suite: `basalt_integration_test.py`
+- Basalt analysis tree: `basalt-analysis/basalt-v0.7.0-linux-x64/`
+- Live-verified endpoints (0.7.0): `/slots`, `/health`, `/props`, `/metrics`, `/v1/status`
+- Branch: `basalt-integration` (22 commits ahead of `main` as of 2026-12-08)
+- Local TODO with running notes: `TODO.md` (section "Basalt-Integration — Restpunkte")
 
 ---
 
-## Appendix
-
-### A. Configuration Examples
-
-See `basalt_integration.py` for complete configuration examples.
-
-### B. API Endpoints
-
-- `/health` - Health check
-- `/v1/models` - Model listing
-- `/v1/completions` - Text completion
-- `/v1/chat/completions` - Chat completion
-
-### C. Metrics
-
-- Request rate and throughput
-- Token generation speed
-- Memory/VRAM usage
-- Error rates by type
-- Queue depth and latency
-
----
-
-**Document Control**
+## Document Control
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
-| 1.0 | 2026-12-06 | Hermes | Initial draft |
+| 1.0 | 2026-12-06 | Hermes | Initial draft (speculative phase plan) |
+| 2.0 | 2026-12-08 | Hermes | Rewritten to match implemented state; test results verified; open items from TODO.md consolidated |
 
 ---
 
