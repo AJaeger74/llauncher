@@ -8,6 +8,16 @@ Testet:
 3. VBR-Calibrate mit/ohne mmproj
 4. Empirische mmproj GPU-vs-CPU Pruefung
 
+Modelle werden NICHT hardverdrahtet, sondern ueber Umgebungsvariablen
+gegeben; ohne diese werden die abhaengigen Tests uebersprungen:
+
+  LLAUNCHER_TEST_MODEL        GGUF-Modell fuer Test 1-3
+  LLAUNCHER_TEST_MMPROJ       mmproj-Datei fuer Test 2 und 5
+  LLAUNCHER_TEST_SPLIT_MODEL  Split-GGUF (00001-of-N) fuer Test 3d
+
+Beispiele:
+  LLAUNCHER_TEST_MODEL=~/models/foo.gguf python3 test_vram_calibration.py
+
 Aufruf: python3 test_vram_calibration.py
 """
 
@@ -28,8 +38,8 @@ from gguf_utils import get_model_info, estimate_vram, read_gguf_context_length
 # KONFIGURATION
 # ============================================================
 
-MODEL_PATH = "/opt/fast/ai/models/llama.cpp/unsloth_Qwen3.6-35B-A3B-MTP-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-MMPOJ_PATH = "/home/andreas/models/llama.cpp/HauhauCS_Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf"
+MODEL_PATH = os.environ.get("LLAUNCHER_TEST_MODEL", "")
+MMPOJ_PATH = os.environ.get("LLAUNCHER_TEST_MMPROJ", "")
 LLAMA_SERVER = "http://localhost:8080"
 
 TEST_PARAMS = {
@@ -66,9 +76,13 @@ def check(name: str, condition: bool, expected: Any = True, actual: Any = None) 
 # TEST 1: MoE tensor_bytes Fix
 # ============================================================
 
-def test_moe_tensor_bytes() -> Tuple[bool, Dict]:
+def test_moe_tensor_bytes() -> Tuple[bool | None, Dict]:
     """Test 1: MoE tensor_bytes Bugfix in gguf_utils.py"""
     section("TEST 1: MoE tensor_bytes Fix (gguf_utils.py)")
+    
+    if not MODEL_PATH:
+        print(f"  {WARN} Uebersprungen: LLAUNCHER_TEST_MODEL nicht gesetzt")
+        return None, {}
     
     if not os.path.exists(MODEL_PATH):
         print(f"  {WARN} Modell nicht gefunden: {MODEL_PATH}")
@@ -358,7 +372,7 @@ def test_vbr_lazy_floor_scaling() -> bool:
 # TEST 3d: split GGUF size summation (#4a)
 # ============================================================
 
-SPLIT_MODEL_PATH = "/opt/fast/ai/models/llama.cpp/unsloth_Qwen3.8-Flash-Next-GGUF/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf"
+SPLIT_MODEL_PATH = os.environ.get("LLAUNCHER_TEST_SPLIT_MODEL", "")
 
 
 def test_split_gguf_sizes() -> bool:
@@ -373,7 +387,8 @@ def test_split_gguf_sizes() -> bool:
     section("TEST 3d: split GGUF size summation")
 
     if not os.path.exists(SPLIT_MODEL_PATH):
-        print(f"  {WARN} Split-Modell nicht gefunden, Test wird übersprungen: {SPLIT_MODEL_PATH}")
+        warum = "LLAUNCHER_TEST_SPLIT_MODEL nicht gesetzt" if not SPLIT_MODEL_PATH else f"nicht gefunden: {SPLIT_MODEL_PATH}"
+        print(f"  {WARN} Split-Modell {warum}, Test wird übersprungen")
         return True
 
     info = get_model_info(SPLIT_MODEL_PATH)
@@ -448,6 +463,10 @@ def test_vbr_calibration() -> bool:
 def test_mmproj_gpu_vs_cpu() -> bool | None:
     """Test 5: Empirische Prüfung ob mmproj auf GPU oder CPU geladen wird"""
     section("TEST 5: Empirische mmproj GPU-vs-CPU Prüfung")
+    
+    if not MMPOJ_PATH:
+        print(f"  {WARN} Uebersprungen: LLAUNCHER_TEST_MMPROJ nicht gesetzt")
+        return None
     
     try:
         # GPU-Speicher vor dem Test
@@ -533,36 +552,43 @@ def main():
     
     results = {}
     all_passed = True
+    moe_results = {}
+    vram_results = None
     
     # Test 1: MoE tensor_bytes
     try:
         moe_ok, moe_results = test_moe_tensor_bytes()
         results["moe_tensor_bytes"] = moe_ok
-        all_passed = all_passed and moe_ok
+        if moe_ok is not None:
+            all_passed = all_passed and moe_ok
     except Exception as e:
         print(f"  {FAIL} Test 1 fehlgeschlagen: {e}")
         results["moe_tensor_bytes"] = False
         all_passed = False
     
-    # Test 2: VRAM-Schätzung
-    try:
-        vram_ok, vram_results = test_vram_estimation(moe_results)
-        results["vram_estimation"] = vram_ok
-        all_passed = all_passed and vram_ok
-    except Exception as e:
-        print(f"  {FAIL} Test 2 fehlgeschlagen: {e}")
-        results["vram_estimation"] = False
-        all_passed = False
+    # Test 2: VRAM-Schätzung (nur wenn Test 1 ein Modell hatte)
+    if moe_results:
+        try:
+            vram_ok, vram_results = test_vram_estimation(moe_results)
+            results["vram_estimation"] = vram_ok
+            all_passed = all_passed and vram_ok
+        except Exception as e:
+            print(f"  {FAIL} Test 2 fehlgeschlagen: {e}")
+            results["vram_estimation"] = False
+            all_passed = False
     
-    # Test 3: Display-Rendering
-    try:
-        display_ok = test_display_rendering(vram_results)
-        results["display_rendering"] = display_ok
-        all_passed = all_passed and display_ok
-    except Exception as e:
-        print(f"  {FAIL} Test 3 fehlgeschlagen: {e}")
-        results["display_rendering"] = False
-        all_passed = False
+    # Test 3: Display-Rendering (nur wenn Test 2 lief)
+    if vram_results:
+        try:
+            display_ok = test_display_rendering(vram_results)
+            results["display_rendering"] = display_ok
+            all_passed = all_passed and display_ok
+        except Exception as e:
+            print(f"  {FAIL} Test 3 fehlgeschlagen: {e}")
+            results["display_rendering"] = False
+            all_passed = False
+    elif moe_results:
+        results["display_rendering"] = None
     
     # Test 3b: VBR live-bpv + hybrid layer count
     try:

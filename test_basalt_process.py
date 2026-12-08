@@ -1,8 +1,13 @@
 """Basalt-Prozess-Erkennung und -Argv-Parsing.
 
+Die Basalt-Installation ist ein tmp-Fixtur — keine host-abhaengigen Pfade.
+
 Run with .venv/bin/python -m unittest test_basalt_process.
 """
+import atexit
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,17 +16,31 @@ from unittest.mock import Mock, patch
 import psutil
 from process_runner import find_llama_processes, read_running_llama_args, _find_basalt_root
 
-BASALT_ROOT = '/opt/fast/ai/basalt'
+def _make_fake_basalt_install():
+    """Fake-Installation im tmp-Verzeichnis: <root>/bin/basalt, models/,
+    .venv/bin/python3. Ersetzt frueher hardverdrahtete Host-Pfade."""
+    root = Path(tempfile.mkdtemp(prefix='llauncher-basalt-test-'))
+    (root / 'bin').mkdir()
+    (root / 'bin' / 'basalt').write_bytes(b'#!/bin/sh\nexit 0\n')
+    (root / '.venv' / 'bin').mkdir(parents=True)
+    (root / '.venv' / 'bin' / 'python3').write_bytes(b'')
+    (root / 'models').mkdir()
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    return str(root)
+
+
+BASALT_ROOT = _make_fake_basalt_install()
+MODEL_PATH = f'{BASALT_ROOT}/models/Test-Pack.basalt'
 SERVER_CMDLINE = [
     f'{BASALT_ROOT}/.venv/bin/python3', '-m', 'serve.server',
     '--engine-bin', f'{BASALT_ROOT}/bin/basalt',
-    '--model', f'{BASALT_ROOT}/models/Qwen4-35B-A3B-BE.basalt',
+    '--model', MODEL_PATH,
     '--port', '8080', '--kv', 'int8', '--max-context', '262144',
     '--ple-io', 'ram', '--vision', 'dynamic', '--alias', 'localmodel',
 ]
 ENGINE_CHILD_CMDLINE = [
     f'{BASALT_ROOT}/bin/basalt', '--serve',
-    '--model', f'{BASALT_ROOT}/models/Qwen4-35B-A3B-BE.basalt',
+    '--model', MODEL_PATH,
     '--kv', 'int8', '--max-context', '262144', '--ple-io', 'ram',
     '--vision', '--gpu', '0', '--grammar', 'on',
 ]
@@ -55,7 +74,7 @@ class BasaltProcessTests(unittest.TestCase):
                 patch('process_runner.psutil.Process', return_value=process):
             params, model, exe, found = read_running_llama_args()
         self.assertTrue(found)
-        self.assertEqual(model, f'{BASALT_ROOT}/models/Qwen4-35B-A3B-BE.basalt')
+        self.assertEqual(model, MODEL_PATH)
         self.assertEqual(exe, f'{BASALT_ROOT}/.venv/bin/python3')
         self.assertNotIn('--engine-bin', params)
         self.assertNotIn('-m', params)
