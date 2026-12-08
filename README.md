@@ -166,7 +166,10 @@ model on a Mac.
 ~/.llauncher/         # Configuration and presets
 ├── config.json       # Paths and last settings
 ├── presets.json      # Saved presets
-└── benchmarks.json   # Benchmark results
+├── benchmarks.json   # Benchmark results
+└── server.log        # Output of the last launched server; the child owns
+                      # the fd, so it survives closing the GUI (debug console
+                      # tails the file while the GUI is open)
 
 ./                      # Project directory
 ├── llauncher.py              # Main window (~2184 lines)

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Process management and inspection for llauncher"""
 
+import codecs
 import os
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 import shlex
 import psutil
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
+
+
+# Poll interval (seconds) while tailing the server log for the debug console
+LOG_TAIL_POLL_S = 0.25
 
 
 class ProcessRunner(QThread):
@@ -21,39 +27,89 @@ class ProcessRunner(QThread):
         self.workdir = workdir
         self._process = None
         self.stop_requested = False
+        self._detach_event = threading.Event()
+        self._log_path = None
 
     def start(self):
         """Start the process. Delegates to QThread's native threading."""
         super().start()
 
     def run(self) -> None:
-        """Run the actual process in QThread's execution thread."""
+        """Run the actual process in QThread's execution thread.
+
+        stdout/stderr go to ~/.llauncher/server.log — NOT to a GUI-owned
+        pipe. The child holds its own fd, so detaching at GUI close
+        (force_exit) cannot break its output: with the old pipe setup the
+        read end died with the GUI and Basalt's per-request progress logs
+        then hit a BrokenPipeError, aborting every chat stream ("Stream
+        connection lost ... session is gone") while the server was still
+        running. The file is tailed here for the debug console and doubles
+        as a post-mortem log of the last launch."""
+        log_file = None
+        try:
+            # Resolved at call time (not module level) so tests that patch
+            # Path.home keep the log inside their isolated home.
+            log_dir = Path.home() / ".llauncher"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            self._log_path = log_dir / "server.log"
+            log_file = open(self._log_path, "wb")   # truncate: log of the last launch
+        except OSError as e:
+            self.output_signal.emit(f"WARNING: server log not writable ({e}); output not captured")
+            self._log_path = None
+
         try:
             self._process = subprocess.Popen(
                 self.args,
-                stdout=subprocess.PIPE,
+                stdout=log_file if log_file is not None else subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 cwd=self.workdir,
-                bufsize=1,
                 start_new_session=True,
             )
         except Exception as e:
             self.output_signal.emit(f"ERROR: {e}")
             self.finished_signal.emit(-1)
             return
+        finally:
+            if log_file is not None:
+                # The child inherited its own fd; closing our copy is what
+                # lets the log survive GUI teardown untouched.
+                log_file.close()
 
+        # Tail the log file until the child exits or we detach.
+        reader = None
+        if self._log_path is not None:
+            try:
+                reader = open(self._log_path, "rb")
+            except OSError:
+                reader = None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        partial = ""
         try:
             while True:
-                if self._process is None or self._process.poll() is not None:
+                proc = self._process
+                if proc is None:
+                    break                       # detached via force_exit()
+                data = reader.read() if reader is not None else b""
+                if data:
+                    lines = (partial + decoder.decode(data)).split("\n")
+                    partial = lines.pop()       # last piece may be incomplete
+                    for line in lines:
+                        self.output_signal.emit(line.strip())
+                if proc.poll() is not None:
+                    # Child exited: one more read for its final buffered bytes.
+                    if reader is not None:
+                        data = reader.read()
+                        if data:
+                            lines = (partial + decoder.decode(data)).split("\n")
+                            partial = lines.pop()
+                            for line in lines:
+                                self.output_signal.emit(line.strip())
                     break
-                line = self._process.stdout.readline()
-                if not line:
-                    break
-                if line:
-                    self.output_signal.emit(line.strip())
+                self._detach_event.wait(LOG_TAIL_POLL_S)
+            tail = partial + decoder.decode(b"", final=True)
+            if tail.strip():
+                # trailing line without newline (readline() returned it too)
+                self.output_signal.emit(tail.strip())
 
             if self._process:
                 returncode = self._process.wait()
@@ -65,9 +121,11 @@ class ProcessRunner(QThread):
             self.output_signal.emit(f"ERROR: {e}")
             self.finished_signal.emit(-1)
         finally:
+            if reader is not None:
+                reader.close()
             # Garantiert dass QThread-EventLoop gestoppt wird, bevor
             # run() zurückkehrt und das QThread-Objekt zerstört wird.
-            # Verhindert "QThread: Destroyed while thread is still running"
+            # Verhindert "QThread: Destroyed while thread is still running".
             self.quit()
 
     def get_pid(self):
@@ -113,18 +171,14 @@ class ProcessRunner(QThread):
         return False
 
     def force_exit(self):
-        """Detach from the process — don't kill it, just close our pipes."""
+        """Detach from the process — don't kill it.
+
+        The child's stdout/stderr point at ~/.llauncher/server.log (its own
+        fd), not at a GUI-owned pipe: there is nothing to break, the child
+        keeps logging after we let go. Just wake the tail loop and drop the
+        reference so run() finishes without an error code."""
+        self._detach_event.set()
         if self._process and self._process.poll() is None:
-            # Close stdout to unblock readline() — need to close the file descriptor
-            try:
-                if self._process.stdout:
-                    # Close the underlying fd to force EOF on next read
-                    fd = self._process.stdout.fileno()
-                    os.close(fd)
-                    self._process.stdout = None
-            except Exception:
-                pass
-            
             # Clear reference so run() loop sees None immediately
             self._process = None
 

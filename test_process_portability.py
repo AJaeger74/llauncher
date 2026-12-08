@@ -4,7 +4,10 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -85,6 +88,80 @@ class ProcessPortabilityTests(unittest.TestCase):
         discover.assert_not_called()
         self.assertIsNone(window.external_runner_pid)
         self.assertIsNone(window.external_runner_args)
+
+
+class DetachSurvivesTests(unittest.TestCase):
+    """Regression: closing the GUI must not break the child's stdout.
+
+    The old ProcessRunner piped the child's stdout to the GUI; closing the
+    window closed the pipe's read end (force_exit) and the server died on
+    its next progress log with a BrokenPipeError — the process stayed alive
+    but every request was aborted mid-stream (Basalt: "Stream connection
+    lost ... session is gone"). stdout now goes to ~/.llauncher/server.log,
+    an fd the child owns: it must keep logging after the detach. The test
+    checks the file and the process, not Qt signal delivery, so it needs no
+    event loop."""
+
+    CHILD = (
+        'import time\n'
+        'for i in range(200):\n'
+        '    print(f"line {i}", flush=True)\n'
+        '    time.sleep(0.05)\n'
+    )
+
+    def test_detached_child_keeps_logging(self):
+        pid = None
+        popen = None
+        with tempfile.TemporaryDirectory(prefix='llauncher-detach-') as tmp:
+            with patch.object(Path, 'home', return_value=Path(tmp)):
+                runner = ProcessRunner([sys.executable, '-c', self.CHILD], os.getcwd())
+                runner.start()
+                log_path = Path(tmp) / '.llauncher' / 'server.log'
+                try:
+                    # wait until the child has written something
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and not log_path.exists():
+                        time.sleep(0.05)
+                    self.assertTrue(log_path.exists(), 'server.log was never created')
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if 'line 1' in log_path.read_text(encoding='utf-8', errors='replace'):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail('child never wrote to server.log')
+
+                    pid = runner.get_pid()
+                    if not pid or not psutil.pid_exists(pid):
+                        self.fail('child is not running')
+                    popen = runner._process   # keep it so we can reap after the kill
+
+                    # --- the GUI close: exactly what save_window_state does ---
+                    runner.force_exit()
+
+                    # the child must survive the detach ...
+                    self.assertTrue(psutil.pid_exists(pid), 'child died on force_exit()')
+                    # ... and keep logging: its stdout is the file, not our pipe
+                    size_at_detach = log_path.stat().st_size
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        if log_path.stat().st_size > size_at_detach:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail('child stopped logging after force_exit() — stdout pipe broke again')
+                finally:
+                    if pid:
+                        ProcessRunner.terminate_by_pid(pid, timeout_sec=2.0)
+                    if popen is not None:
+                        # reap the child so Popen.__del__ doesn't warn about a
+                        # "still running" subprocess we deliberately detached
+                        try:
+                            popen.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            popen.kill()
+                            popen.wait(timeout=3)
+                    runner.wait(3000)
 
 
 if __name__ == '__main__':
