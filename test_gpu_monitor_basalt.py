@@ -117,6 +117,12 @@ BASALT_SLOTS = [
      "prompt_tokens": 0, "generated": 0, "ctx_used": 0},
     {"id": 1, "n_ctx": 264100, "is_processing": True, "state": "running",
      "prompt_tokens": 120, "generated": 45, "ctx_used": 62954},
+    # Idle-Slot mit gehaltenem KV-Cache für den nächsten Turn
+    # (service.py: held.get("ctx")). Darf NICHT in die CX-Summe
+    # einfließen — eine Summe über alle Slots zählt jeden gehaltenen
+    # Cache mit und wächst monoton über 100% (CX-Regression).
+    {"id": 2, "n_ctx": 264100, "is_processing": False, "state": "idle",
+     "prompt_tokens": 0, "generated": 0, "ctx_used": 72433},
 ]
 
 
@@ -124,12 +130,20 @@ class TestBasaltSlotsParsing(unittest.TestCase):
     def setUp(self):
         self.monitor = GPUMonitor()
 
-    def test_aggregates_across_slots(self):
+    def test_counts_active_slots_only(self):
+        # Nur der aktive Slot zählt: 62954, nicht 62954+72433 (gehaltener
+        # Cache des Idle-Slots 2) — sonst wächst CX monotone über 100%.
         result = self.monitor._parse_basalt_slots(BASALT_SLOTS)
         self.assertEqual(result["used_tokens"], 62954)
         self.assertEqual(result["ctx"], 264100)
         self.assertEqual(result["prompt_tokens"], 120)
         self.assertEqual(result["decoded_tokens"], 45)
+
+    def test_all_idle_shows_zero(self):
+        idle = [dict(slot, is_processing=False) for slot in BASALT_SLOTS]
+        result = self.monitor._parse_basalt_slots(idle)
+        self.assertEqual(result["used_tokens"], 0)
+        self.assertFalse(result["any_processing"])
 
     def test_processing_detected_on_any_slot(self):
         result = self.monitor._parse_basalt_slots(BASALT_SLOTS)
@@ -142,10 +156,18 @@ class TestBasaltSlotsParsing(unittest.TestCase):
         self.assertFalse(result["any_processing"])
 
     def test_fallback_without_ctx_used(self):
-        slots = [{"n_ctx": 4096, "prompt_tokens": 10, "generated": 5}]
+        # Aktiver Slot ohne ctx_used-Feld: prompt+generated als Ersatz.
+        slots = [{"n_ctx": 4096, "is_processing": True,
+                  "prompt_tokens": 10, "generated": 5}]
         result = self.monitor._parse_basalt_slots(slots)
         self.assertEqual(result["used_tokens"], 15)
         self.assertEqual(result["ctx"], 4096)
+
+    def test_idle_without_ctx_used_counts_zero(self):
+        slots = [{"n_ctx": 4096, "is_processing": False,
+                  "prompt_tokens": 10, "generated": 5}]
+        result = self.monitor._parse_basalt_slots(slots)
+        self.assertEqual(result["used_tokens"], 0)
 
     def test_omits_llama_only_fields(self):
         result = self.monitor._parse_basalt_slots(BASALT_SLOTS)

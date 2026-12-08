@@ -190,14 +190,22 @@ class GPUMonitor(QThread):
         }
 
     def _parse_basalt_slots(self, slots: list) -> dict:
-        """Basalt-/slots-Schema: Aggregation über alle Slots.
+        """Basalt-/slots-Schema: Aggregation über die AKTIVEN Slots.
 
         Basalt verteilt Requests über viele Slots (Concurrency-Serving);
         Slot 0 ist nicht zwangsläufig der aktive. Feldnamen weichen von
         llama.cpp ab: prompt_tokens statt n_prompt_tokens, generated statt
-        next_token[].n_decoded. ctx_used ist die belegte Kontextbreite pro
-        Slot und geht als used_tokens in die CX-Anzeige ein; fehlt das Feld
-        (oder ist es kein Integer), zählt prompt+generated.
+        next_token[].n_decoded.
+
+        In die CX-Summe zählen nur Slots mit is_processing: Idle-Slots
+        tragen ctx_used = der für den nächsten Turn gehaltene KV-Cache
+        (service.py: held.get("ctx")), und weil Basalt Conversations über
+        mehrere Slots verteilt, würde eine Summe über ALLE Slots jeden
+        gehaltene Cache mitzählen — die Zahl wächst monoton unbegrenzt
+        und überschreitet 100% (Beobachtet: CX: 320,599/264,100 (121%),
+        erwartet ~28,804). Idle-Slots tragen prompt_tokens/generated = 0;
+        fehlt ctx_used am aktiven Slot (oder ist es kein Integer), zählt
+        prompt+generated.
         """
         any_processing = any(bool(s.get("is_processing", False)) for s in slots)
         ctx = 0
@@ -211,6 +219,9 @@ class GPUMonitor(QThread):
             slot_generated = slot.get("generated", 0) or 0
             prompt += slot_prompt
             decoded += slot_generated
+            if not slot.get("is_processing", False):
+                # Idle-Slot: ctx_used ist der gehaltene Cache, kein Live-Kontext.
+                continue
             ctx_used = slot.get("ctx_used")
             used += ctx_used if isinstance(ctx_used, int) else slot_prompt + slot_generated
         return {
