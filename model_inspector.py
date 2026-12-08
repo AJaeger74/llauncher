@@ -229,8 +229,9 @@ def on_model_selected(window, model_name: str) -> None:
     # llama.cpp -> (-c), Basalt -> (--max-context); plus Sichtbarkeit
     # der llama.cpp-only-Parameter (command_builder.update_engine_param_ui)
     try:
-        from command_builder import update_engine_param_ui
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(window)
+        update_basalt_kv_options(window)
     except Exception:
         pass
 

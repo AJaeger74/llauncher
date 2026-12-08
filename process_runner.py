@@ -582,6 +582,25 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
         if key == '--cont-batching':
             continue
 
+        # Basalt: --kv kommt aus dem KV-Combo (command_builder._basalt_kv_args
+        # sendet es nur bei Abweichung vom Default fp16). Ein adoptierter
+        # Server traegt seinen echten --kv-Wert — der wird ins Combo
+        # gespiegelt statt als externe Custom-Arg zu landen.
+        if is_basalt and key == '--kv' and isinstance(value, str):
+            kv_param_sliders = getattr(window, 'param_sliders', None)
+            kv_slider_data = kv_param_sliders.get('--kv') if isinstance(kv_param_sliders, dict) else None
+            kv_combo = kv_slider_data.get('combo') if isinstance(kv_slider_data, dict) else None
+            if kv_combo is not None:
+                try:
+                    kv_combo.blockSignals(True)
+                    if kv_combo.findText(value) < 0:
+                        kv_combo.addItem(value)
+                    kv_combo.setCurrentText(value)
+                finally:
+                    kv_combo.blockSignals(False)
+                managed_args['--kv'] = value
+                continue
+
         # Basalt: --max-context ist das Aequivalent von llama.cpp -c und
         # wird direkt in den Context-Size-Slider geschrieben (statt als
         # externe Custom-Arg zu landen). Beim Start ist der Slider die

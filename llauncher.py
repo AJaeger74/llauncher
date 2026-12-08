@@ -537,9 +537,13 @@ class llauncher(QMainWindow):
         # Flag zurücksetzen – jetzt darf on_model_selected() wieder normal arbeiten
         self.loading_running_args = False
         
-        # Parameter-Panel an das geladene Modell anpassen (Labels + Sichtbarkeit)
-        from command_builder import update_engine_param_ui
+        # Parameter-Panel an das geladene Modell anpassen (Labels +
+        # Sichtbarkeit) + KV-Combo fuellen (Basalt-Modus; der von
+        # read_and_apply_running_args geroutete --kv-Wert ueberlebt die
+        # Neufuellung, wenn er gueltig ist)
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(self)
+        update_basalt_kv_options(self)
 
     def _show_external_args_dialog(self, external_args, model_path=None):
         """Zeigt einen Dialog mit externen Parametern (nicht in APP verwaltet)."""
@@ -2529,9 +2533,11 @@ class llauncher(QMainWindow):
         
         # Parameter-Panel an das gespeicherte Modell anpassen (Labels +
         # Sichtbarkeit; selected_model wurde oben direkt gesetzt —
-        # on_model_selected() feuert beim Config-Load nicht)
-        from command_builder import update_engine_param_ui
+        # on_model_selected() feuert beim Config-Load nicht) + KV-Combo
+        # fuellen (Basalt-Modus)
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(self)
+        update_basalt_kv_options(self)
 
     def apply_presets(self):
         presets = load_presets()

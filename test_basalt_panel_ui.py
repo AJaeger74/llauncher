@@ -124,6 +124,19 @@ def main():
                   window.exe_line.text() == str(install),
                   window.exe_line.text())
 
+            # 1d) KV-Combo (--kv): im Basalt-Modus sichtbar und gefuellt
+            #     (Fallback-Liste — das Fake-Binary hat kein --help-Output)
+            kv_row = window.param_row_widgets.get('--kv')
+            check("kv row visible in Basalt mode",
+                  kv_row is not None and kv_row['label'].isVisible() and kv_row['field'].isVisible(),
+                  f"row={kv_row is not None}")
+            kv_combo = window.param_sliders.get('--kv', {}).get('combo')
+            check("kv combo populated (fallback options)",
+                  kv_combo is not None and kv_combo.count() >= 5
+                  and kv_combo.itemText(0) == 'fp16'
+                  and 'nvfp4' in [kv_combo.itemText(i) for i in range(kv_combo.count())],
+                  [kv_combo.itemText(i) for i in range(kv_combo.count())] if kv_combo else None)
+
             # 2) Sampling-Sliderabweichung -> Basalt-Flag im Command
             # (Edit-Widget liegt in param_sliders, nicht in param_row_widgets)
             temp_sliders = window.param_sliders.get('--temp')
@@ -142,6 +155,18 @@ def main():
                   not any(f in args for f in ('-n', '-t', '-b', '-ngl', '--flash-attn',
                                               '--slot-save-path', '--cache-type-k',
                                               '--cache-type-v', '-np')), str(args))
+
+            # 2b) KV-Combo: Abweichung -> --kv im Command; auf Default fp16
+            #     -> kein --kv (Basalts modell-eigene Defaults bleiben wirksam)
+            kv_combo.setCurrentText('int8')
+            app.processEvents()
+            args = get_full_args(window)
+            check("--kv int8 in command on deviation",
+                  '--kv' in args and args[args.index('--kv') + 1] == 'int8', str(args))
+            kv_combo.setCurrentText('fp16')
+            app.processEvents()
+            args = get_full_args(window)
+            check("no --kv at default fp16", '--kv' not in args, str(args))
 
             # 3) Zurueck zu .gguf -> Labels + Sichtbarkeit zurueck
             idx_gguf = -1
@@ -171,6 +196,8 @@ def main():
             check("dir field back to llama_cpp_path",
                   window.exe_line.text() == window.llama_cpp_path,
                   window.exe_line.text())
+            check("kv row hidden in llama mode",
+                  not window.param_row_widgets['--kv']['label'].isVisible())
 
             # Debug-Panel zeigt Engine-Marker im Basalt-Modus noch einmal
             window.model_combo.setCurrentIndex(idx)
@@ -192,6 +219,7 @@ def main():
                 "model_directory": str(install / "models"),
                 "selected_model": str(basalt_model),
                 "params": {},
+                "custom_commands": "--port 8080\n--kv nvfp4",
             })
             app.processEvents()
             check("apply_preset sets basalt_path",
@@ -201,6 +229,9 @@ def main():
             check("apply_preset leaves llama_cpp_path untouched",
                   window.llama_cpp_path == llama_path_before,
                   f"{window.llama_cpp_path} != {llama_path_before}")
+            check("apply_preset routes custom --kv to combo",
+                  window.param_sliders['--kv']['combo'].currentText() == 'nvfp4',
+                  window.param_sliders['--kv']['combo'].currentText())
         finally:
             window.close()
             app.processEvents()

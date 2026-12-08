@@ -501,6 +501,37 @@ def build_llauncher_ui(window):
             
             window.param_sliders[param_key] = slider_dict
             window.param_row_widgets[param_key] = {"label": row_label_widget, "field": row_widget}
+
+    # Basalt-eigene Zeilen (KV-Combo --kv): aus BASELT_PARAM_DEFINITIONS
+    # gebaut, werden nur im Basalt-Modus sichtbar sein
+    # (command_builder.update_engine_param_ui, BASELT_ONLY_PARAMS). Die
+    # Optionen füllt command_builder.update_basalt_kv_options() dynamisch
+    # aus dem Basalt-Binary-`--help` (bei Modell-Auswahl / Preset-Load);
+    # "options" ist die Fallback-Liste.
+    from params import BASELT_PARAM_DEFINITIONS
+    for param_key, config in BASELT_PARAM_DEFINITIONS.items():
+        if config.get("type") != "combo":
+            continue
+        combo = QComboBox()
+        for opt in config["options"]:
+            combo.addItem(opt)
+        default_idx = combo.findText(config["default"])
+        if default_idx >= 0:
+            combo.setCurrentIndex(default_idx)
+        combo.setFixedHeight(30)
+        # Debug-Output live aktualisieren wenn Auswahl geändert wird
+        combo.currentTextChanged.connect(window.on_param_changed)
+
+        label_text = gettext(config.get("label_key", config.get("label", param_key)))
+        label = QLabel(f"{label_text} ({param_key})")
+        label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        tooltip_key = config.get("tooltip_key")
+        if tooltip_key:
+            label.setToolTip(gettext(tooltip_key))
+
+        params_layout.addRow(label, combo)
+        window.param_sliders[param_key] = {"combo": combo}
+        window.param_row_widgets[param_key] = {"label": label, "field": combo}
     
     # Separator line for visual separation
     separator = QFrame()

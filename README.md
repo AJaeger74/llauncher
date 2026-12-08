@@ -219,6 +219,13 @@ The model is a positional argument — never `-m`/`--model`.
   install root (from `basalt_path`, else derived from the model path; the
   binary lives at `<root>/bin/basalt`). Browse in Basalt mode selects the
   install root and stores it as `basalt_path`.
+- A dedicated **KV Cache** combo (`--kv`) lists the KV formats the Basalt
+  binary supports (parsed from its `--help`; fallback: `fp16`, `int8`,
+  `nvfp4`, `q4_0`, `k8v4`, `k8v5`, `fp8`). The value is sent only when it
+  deviates from the default `fp16`, so each pack's own KV defaults stay in
+  effect. Presets carry it in `params`; loading a preset whose
+  custom-commands field has `--kv`, or adopting a running server, routes
+  the value into the combo.
 
 ### Custom-Commands Convention
 
@@ -227,7 +234,6 @@ Basalt tuning flags go in the Custom-Commands field — server flags only
 
 ```
 --port 8080
---kv int8
 --ple-io ram
 --vision dynamic
 --alias mymodel
@@ -237,8 +243,11 @@ Basalt tuning flags go in the Custom-Commands field — server flags only
 Do not copy engine-child flags from the process line (`--serve`, `--grammar`,
 `--gpu`, ...) — the server spawns and manages the engine itself and passes
 grammar enforcement on by default. KV is a single combined flag in Basalt
-(`--kv int8`), not per-tensor `--cache-type-k/v`. Entries for slider-supplied
-flags (`--max-context`, sampling) are deduped in favor of the slider value.
+(`--kv`), not per-tensor `--cache-type-k/v` — the Basalt-mode panel has a
+dedicated KV combo for it, and a `--kv` entry in this field only takes
+effect while the combo sits at its default (`fp16`). Entries for
+slider/combo-supplied flags (`--max-context`, sampling, `--kv`) are deduped
+in favor of the widget value.
 
 ### Monitoring, Logs, Benchmarks
 

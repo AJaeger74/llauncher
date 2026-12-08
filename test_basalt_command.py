@@ -71,6 +71,44 @@ class FakeEdit:
         return self._text
 
 
+class FakeKvCombo:
+    """QComboBox-Ersatz fuer die KV-Pflege-Tests (currentText/clear/addItem/
+    findText/setCurrentIndex/setCurrentText/blockSignals/items)."""
+
+    def __init__(self, items, current=None):
+        self._items = list(items)
+        self._current = current if current is not None else (self._items[0] if self._items else "")
+
+    def currentText(self):
+        return self._current
+
+    def items(self):
+        return list(self._items)
+
+    def clear(self):
+        self._items = []
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def findText(self, text):
+        try:
+            return self._items.index(text)
+        except ValueError:
+            return -1
+
+    def setCurrentIndex(self, idx):
+        if 0 <= idx < len(self._items):
+            self._current = self._items[idx]
+
+    def setCurrentText(self, text):
+        if text in self._items:
+            self._current = text
+
+    def blockSignals(self, block):
+        pass
+
+
 def make_install_root(tmp: Path) -> Path:
     """Fake-Basalt-Installation anlegen: models/X.basalt, bin/basalt, .venv/bin/python3."""
     root = tmp / "basalt-install"
@@ -528,6 +566,120 @@ def test_save_active_preset_basalt_uses_basalt_path():
     entry = presets.get("Basalt Test", {})
     assert "llama_cpp_path" not in entry, f"llama_cpp_path darf nicht gespeichert werden: {entry}"
     assert entry.get("basalt_path") == str(root), f"got {entry}"
+
+
+def test_basalt_kv_args_only_on_deviation():
+    """KV-Combo sendet --kv nur bei Abweichung vom Default fp16 — auf
+    Default sendet es nichts (Basalts modell-eigene Defaults bleiben
+    wirksam)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model)
+    window.param_sliders["--kv"] = {"combo": FakeCombo("fp16")}
+    args = get_current_args(window)
+    assert "--kv" not in args, f"--kv bei Default gesendet: {args}"
+    window.param_sliders["--kv"] = {"combo": FakeCombo("int8")}
+    args = get_current_args(window)
+    assert "--kv" in args and args[args.index("--kv") + 1] == "int8", f"got {args}"
+
+
+def test_basalt_kv_custom_passthrough_and_dedupe():
+    """Custom-Commands-Feld --kv: laeuft durch, wenn das Combo auf Default
+    fp16 steht (Base liefert --kv nicht); weicht das Combo ab, gewinnt das
+    Combo (Dedupe verwirft den Custom-Eintrag)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    custom = "--port 8080\n--kv int8"
+    # Combo auf Default -> Custom-Eintrag passt durch
+    window = make_window(tmp, model, custom=custom)
+    window.param_sliders["--kv"] = {"combo": FakeCombo("fp16")}
+    args = get_full_args(window)
+    assert args.count("--kv") == 1 and args[args.index("--kv") + 1] == "int8", f"got {args}"
+    # Comboabweichung -> Combo gewinnt, Custom-Eintrag faellt raus
+    window2 = make_window(tmp, model, custom=custom)
+    window2.param_sliders["--kv"] = {"combo": FakeCombo("nvfp4")}
+    args2 = get_full_args(window2)
+    assert args2.count("--kv") == 1 and args2[args2.index("--kv") + 1] == "nvfp4", f"got {args2}"
+
+
+def test_basalt_kv_row_visibility():
+    """Die KV-Combo-Zeile (--kv, BASELT_ONLY_PARAMS) ist im llama.cpp-Modus
+    ausgeblendet und im Basalt-Modus sichtbar — umgekehrte Regel zu
+    BASELT_HIDDEN_PARAMS."""
+    from command_builder import update_engine_param_ui, BASELT_ONLY_PARAMS
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model)
+    widgets = {k: {"label": FakeVisibilityWidget(), "field": FakeVisibilityWidget()}
+               for k in BASELT_ONLY_PARAMS}
+    window.param_row_widgets = widgets
+    # Basalt-Modus: sichtbar
+    update_engine_param_ui(window)
+    for key in BASELT_ONLY_PARAMS:
+        assert widgets[key]["label"].isVisible() and widgets[key]["field"].isVisible(), f"{key} hidden in Basalt mode"
+    # llama.cpp-Modus: ausgeblendet
+    window.selected_model = str(tmp / "x.gguf")
+    update_engine_param_ui(window)
+    for key in BASELT_ONLY_PARAMS:
+        assert not widgets[key]["label"].isVisible() and not widgets[key]["field"].isVisible(), f"{key} visible in llama mode"
+
+
+def test_parse_basalt_kv_values():
+    """Parser fuer das Engine-Help: rohr-getrennte Alternativen
+    ('--kv fp16|int8') werden aufgesplittet, '--kv-pool' (kein Wert-Flag)
+    matcht nicht, Reihenhalt + Dedupe."""
+    from command_builder import _parse_basalt_kv_values
+    help_text = (
+        "  --kv fp16|int8       KV storage: int8 codes + fp16 scale\n"
+        "  --kv nvfp4           4-bit K/V: E2M1 codes\n"
+        "  --kv q4_0            4-bit K/V after a Hadamard rotation\n"
+        "  --kv k8v4            hybrid: INT8 K + rotated Q4_0 V\n"
+        "  --kv k8v5            hybrid: rotated Q8_0 K + rotated Q5_1 V\n"
+        "  --kv fp8             compressed-attention caches\n"
+        "  --kv-pool            back every slot's KV cells from one pool\n"
+    )
+    values = _parse_basalt_kv_values(help_text)
+    assert values == ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8"], f"got {values}"
+    assert _parse_basalt_kv_values("") == []
+    assert _parse_basalt_kv_values(None) == []
+
+
+def test_update_basalt_kv_options():
+    """Combo-Pflege: das Binary-`--help` wird geparst (Rohr-Split); bei
+    Parse-Fehler bleibt die Fallback-Liste; ein gewaehlter Wert ueberlebt
+    die Neufuellung, wenn er noch gueltig ist."""
+    from command_builder import update_basalt_kv_options, BASELT_KV_FALLBACK
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    # Fake-Binary, das ein Engine-Help mit KV-Zeilen "ausgibt"
+    help_bin = root / "bin" / "basalt"
+    help_bin.write_text('#!/bin/sh\n'
+                        'echo "  --kv fp16|int8  KV storage"\n'
+                        'echo "  --kv nvfp4      4-bit"\n')
+    os.chmod(help_bin, 0o755)
+    window = make_window(tmp, model)
+    combo = FakeKvCombo(["fp16"], current="fp16")
+    window.param_sliders["--kv"] = {"combo": combo}
+    update_basalt_kv_options(window)
+    assert combo.items() == ["fp16", "int8", "nvfp4"], f"got {combo.items()}"
+    assert combo.currentText() == "fp16", combo.currentText()
+    # Gewaehlter Wert ueberlebt die Neufuellung
+    combo.setCurrentText("nvfp4")
+    update_basalt_kv_options(window)
+    assert combo.currentText() == "nvfp4", combo.currentText()
+    # Parse-Fehler (Binary gibt nichts aus) -> Fallback-Liste, Wert bleibt
+    help_bin.write_text('#!/bin/sh\nexit 0\n')
+    os.chmod(help_bin, 0o755)
+    window2 = make_window(tmp, model)
+    combo2 = FakeKvCombo(["fp16"], current="int8")
+    window2.param_sliders["--kv"] = {"combo": combo2}
+    update_basalt_kv_options(window2)
+    assert combo2.items() == BASELT_KV_FALLBACK, f"got {combo2.items()}"
+    assert combo2.currentText() == "int8", "aktueller Wert muss ueberleben"
 
 
 def main():

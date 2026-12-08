@@ -384,7 +384,14 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         if param_key not in window.param_sliders:
             continue
             
-        config = window.PARAM_DEFINITIONS[param_key]
+        config = window.PARAM_DEFINITIONS.get(param_key)
+        if config is None:
+            # Basalt-eigene Parameter (z.B. das KV-Combo --kv) stehen nicht
+            # in PARAM_DEFINITIONS, sondern in BASELT_PARAM_DEFINITIONS.
+            from params import BASELT_PARAM_DEFINITIONS
+            config = BASELT_PARAM_DEFINITIONS.get(param_key)
+        if config is None:
+            continue
         
         if config.get("type") == "float_slider":
             # Float-Slider: Wert aus Edit-Widget setzen
@@ -447,6 +454,31 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
         custom_text = preset.get("custom_commands", "")
         window.custom_cmd_edit.setText(custom_text)
+
+    # Basalt: --kv aus custom_commands ins KV-Combo spiegeln (alte Presets
+    # tragen --kv nur im Custom-Commands-Feld, nicht in params). Preset-
+    # params haben Vorrang — die wurden schon im Loop oben applied. Beim
+    # Start gewinnt der Combo-Wert (BASELT_MANAGED_FLAGS-Dedupe), die
+    # Anzeige entspricht damit dem echten Verhalten.
+    try:
+        if preset_model.lower().endswith(".basalt") and "--kv" not in preset.get("params", {}):
+            from command_builder import _parse_custom_commands_text
+            custom_tokens = _parse_custom_commands_text(preset.get("custom_commands", ""))
+            if "--kv" in custom_tokens:
+                kv_idx = custom_tokens.index("--kv")
+                if kv_idx + 1 < len(custom_tokens):
+                    combo_data = window.param_sliders.get("--kv")
+                    combo = combo_data.get("combo") if isinstance(combo_data, dict) else None
+                    if combo is not None:
+                        kv_value = custom_tokens[kv_idx + 1]
+                        if combo.findText(kv_value) >= 0:
+                            combo.blockSignals(True)
+                            try:
+                                combo.setCurrentText(kv_value)
+                            finally:
+                                combo.blockSignals(False)
+    except Exception:
+        pass
     
     # Splitter-Sizes aus Preset laden (falls vorhanden)
     if 'splitter_sizes' in preset:
@@ -475,7 +507,8 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # Dropdown), ist der Call idempotent; ohne Treffer im Dropdown bleibt
     # er sonst ungetriggert (z.B. Basalt-Modell nicht in der GGUF-Liste).
     try:
-        from command_builder import update_engine_param_ui
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(window)
+        update_basalt_kv_options(window)
     except Exception:
         pass

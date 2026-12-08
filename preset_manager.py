@@ -189,8 +189,15 @@ def show_preset_save_dialog(window, param_sliders, PARAM_DEFINITIONS,
         # Skip-Flag für Launch-Commands (config.json) aus der Checkbox
         preset["skip_launch_cmds"] = skip_launch_cmds_cb.isChecked()
         
-        # Parameter aus Slidern sammeln
-        for param_key, config in PARAM_DEFINITIONS.items():
+        # Parameter aus Slidern sammeln (llama.cpp-Zeilen; die Basalt-eigene
+        # KV-Combo-Zeile --kv nur im Basalt-Modus mitnehmen — llama.cpp-
+        # Presets sollen nicht mit --kv-Rauschen volllaufen)
+        from params import BASELT_PARAM_DEFINITIONS
+        from command_builder import is_basalt_model
+        save_definitions = dict(PARAM_DEFINITIONS)
+        if is_basalt_model(window):
+            save_definitions.update(BASELT_PARAM_DEFINITIONS)
+        for param_key, config in save_definitions.items():
             if param_key not in param_sliders:
                 continue
             

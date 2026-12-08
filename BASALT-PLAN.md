@@ -137,7 +137,7 @@ these mappings are semantically sound. Wiring lives in
 | --top-k | --top-k | wired; same name in both engines |
 | --min-p | --min-p | wired; same name in both engines |
 | --repeat-penalty | --repetition-penalty | wired; sent only on deviation from slider default |
-| --cache-type-k / --cache-type-v | --kv | COMBINED in Basalt; value sets differ (Basalt: int8/fp8/nvfp4/fp16 per model; llama: f16/q8_0/q4_0/...) — rows hidden in Basalt mode, --kv stays custom-commands |
+| --cache-type-k / --cache-type-v | --kv | COMBINED in Basalt; value sets differ (Basalt: fp16/int8/nvfp4/q4_0/k8v4/k8v5/fp8 per model; llama: f16/q8_0/q4_0/...) — llama rows hidden in Basalt mode; --kv gets its OWN Basalt-mode combo row (params.py `BASELT_PARAM_DEFINITIONS`, options parsed from the engine `--help`), deviation-only wiring (sent unless fp16); a custom-commands `--kv` entry passes through while the combo sits at default — the combo wins once it sends (dedupe) |
 | --host / --port | --host / --port | both default 8080; Basalt custom-commands only (--host row stays visible) |
 | -np | (not mapped) | row hidden in Basalt mode; --max-running is NOT its equivalent — see decision above; Basalt concurrency stays custom-commands |
 
@@ -187,6 +187,7 @@ with a 400.
 - [x] Basalt process detection incl. engine-child vs. shell-wrapper discrimination (bcc152e)
 - [x] Load Process Args for Basalt: sets `basalt_path`, does not touch `llama_cpp_path`
 - [x] Basalt directory field + `basalt_path` preset key (2026-12-08): the directory field/header switches to "Basalt directory" in Basalt mode and shows the install root (`basalt_path`, else derived from the model path); Browse selects the Basalt root; Basalt presets save the root as `basalt_path` instead of `llama_cpp_path` (save dialog + `save_active_preset`, load via `apply_preset`)
+- [x] Basalt KV combo (`--kv`) (2026-12-08): Basalt-only row (`BASELT_ONLY_PARAMS`), options parsed from the engine `--help` (fallback list), deviation-only send (default `fp16` sends nothing), custom-commands `--kv` passthrough/dedupe, preset `params` carry it, reverse routing from loaded presets and adopted servers
 - [x] Real context length from `.basalt` meta → slider maxima (5304ea7)
 - [x] Context slider → `--max-context` mapping + i18n label (0608dd2)
 - [x] Benchmark fixes: chat-format parsing, exact server timings (373375d), `_metrics` from manager thread (4077666), TPS wall time (639f6df)
@@ -277,6 +278,17 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
      `--repetition-penalty`); sliders at default send nothing so Basalt's
      model-file defaults stay in effect. Custom-field entries for
      slider-supplied flags are deduped (slider wins) — Basalt mode only.
+   - Basalt-only row (`BASELT_ONLY_PARAMS`, hidden in llama.cpp mode): the
+     KV combo `--kv`. Options are parsed from the Basalt binary's `--help`
+     (`update_basalt_kv_options`; fallback list in
+     `BASELT_PARAM_DEFINITIONS`). Send is deviation-only — the combo at
+     default `fp16` sends nothing, so each pack's model-specific KV
+     defaults stay in effect; a custom-commands `--kv` passes through at
+     default and is deduped in favor of the combo once it sends. Preset
+     `params` carry `--kv` (save dialog collects the Basalt rows in
+     Basalt mode only); `apply_preset` reverse-routes a legacy custom
+     `--kv` into the combo, and `read_and_apply_running_args` routes the
+     live value of an adopted server into it.
    - Triggered from every engine/model-change path: model selection, exe
      change, config load, running-args load, preset load (safety net in
      `storage.apply_preset`).
@@ -304,6 +316,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.0 | 2026-12-08 | Hermes | Rewritten to match implemented state; test results verified; open items from TODO.md consolidated |
 | 2.1 | 2026-12-08 | Hermes | Added parameter-mapping survey (llama.cpp <-> Basalt) and the decision: Basalt mode shows Basalt's own parameter names; -np and --max-running are not equated |
 | 2.2 | 2026-12-08 | Hermes | Basalt-mode UI implemented (item 7 done); README documented; unused library path removed (item 3) |
+| 2.3 | 2026-12-08 | Hermes | Basalt directory field + `basalt_path` preset key; Basalt KV combo (`--kv`, Basalt-only row, engine-help options, deviation-only send) |
 
 ---
 

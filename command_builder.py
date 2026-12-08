@@ -68,6 +68,24 @@ BASELT_HIDDEN_PARAMS = (
     "--slot-save-path", "--cache-type-k", "--cache-type-v", "-np",
 )
 
+# Basalt-only-Parameter: im llama.cpp-Modus ausgeblendet, im Basalt-Modus
+# sichtbar. --kv ist bei Basalt EIN kombiniertes Flag (llama.cpp teilt den
+# KV-Cache in --cache-type-k/--cache-type-v — die Zeilen sind hier
+# BASELT_HIDDEN_PARAMS).
+BASELT_ONLY_PARAMS = ("--kv",)
+
+# Default des Basalt-Flags --kv (Engine-Help: "default fp16"). Das Combo-
+# Feld sendet --kv nur bei Abweichung davon (gleiche Regel wie die
+# Sampling-Slider: unangetastete Controls ueberschreiben Basalts
+# modell-eigene Defaults nicht).
+BASELT_KV_DEFAULT = "fp16"
+
+# Fallback-Optionen fuer das KV-Combo, falls das Basalt-Binary-Help nicht
+# lesbar/parsebar ist. Abgeleitet aus `bin/basalt --help` (v0.7.0):
+# "--kv fp16|int8", "--kv nvfp4", "--kv q4_0", "--kv k8v4", "--kv k8v5",
+# "--kv fp8".
+BASELT_KV_FALLBACK = ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8"]
+
 # llama.cpp-Slider-Key -> (Basalt-Flag, ist_float). Wert wird nur gesendet,
 # wenn der Slider vom Default abweicht (gleiche Regel wie im llama.cpp-Zweig:
 # unangetastete Slider duerfen die Basalt-Defaults aus dem Modell-file
@@ -192,6 +210,18 @@ def update_engine_param_ui(window) -> None:
                         widget.setVisible(visible)
                     except Exception:
                         pass
+        # 2b) Sichtbarkeit Basalt-only-Parameter (KV-Combo --kv): umgekehrte
+        #     Regel — im llama.cpp-Modus ausgeblendet.
+        for param_key in BASELT_ONLY_PARAMS:
+            widgets = row_widgets.get(param_key)
+            if not isinstance(widgets, dict):
+                continue
+            for widget in widgets.values():
+                if widget is not None:
+                    try:
+                        widget.setVisible(basalt)
+                    except Exception:
+                        pass
         # 3) Directory-Feld + Header: Im Basalt-Modus zeigt das Feld den
         #    Basalt-Installations-Root (Header "Basalt directory"), im
         #    llama.cpp-Modus llama_cpp_path. Reine Anzeige — die echte
@@ -218,6 +248,101 @@ def update_engine_param_ui(window) -> None:
                         exe_line.setText(str(getattr(window, "llama_cpp_path", "") or ""))
                 except Exception:
                     pass
+    except Exception:
+        pass
+
+
+def _basalt_kv_args(window) -> list:
+    """--kv aus dem KV-Combo — nur bei Abweichung vom Default fp16.
+
+    Gleiche Regel wie die Sampling-Slider: unangetastete Controls
+    ueberschreiben Basalts modell-eigene Defaults nicht ("Each model takes
+    its own --kv values" — Engine-Help). Liegt das Combo auf fp16, fehlt
+    --kv im Base-Command und ein Custom-Commands-Feld-Eintrag laeuft via
+    Dedupe-Mechanik ungestoert durch; weicht das Combo ab, gewinnt der
+    Combo-Wert (BASELT_MANAGED_FLAGS-Dedupe).
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return []
+        slider_data = param_sliders.get("--kv")
+        if not isinstance(slider_data, dict):
+            return []
+        combo = slider_data.get("combo")
+        if combo is None:
+            return []
+        value = (combo.currentText() or "").strip()
+        if not value or value == BASELT_KV_DEFAULT:
+            return []
+        return ["--kv", value]
+    except Exception:
+        return []
+
+
+def _parse_basalt_kv_values(help_text: "str | None") -> list:
+    """KV-Werte aus dem Basalt-Engine-Help ziehen.
+
+    Das --kv-Flag ist ein Engine-Flag (nicht in `serve --help`); sein Help
+    listet die Wertezeilen als `--kv fp16|int8`, `--kv nvfp4`, ... —
+    rohr-getrennte Alternativen werden aufgesplittet. Reihenhaltend,
+    dedupliziert; leer wenn nichts gefunden.
+    """
+    import re
+    values = []
+    for match in re.finditer(r"--kv\s+([A-Za-z0-9_]+(?:\|[A-Za-z0-9_]+)*)", help_text or ""):
+        for value in match.group(1).split("|"):
+            if value and value not in values:
+                values.append(value)
+    return values
+
+
+def update_basalt_kv_options(window) -> None:
+    """KV-Combo mit den Werten aus dem Basalt-Binary-`--help` fuellen.
+
+    Aufgerufen bei Basalt-Modell-Auswahl, Preset-Load und Config-Load.
+    Schlägt das Parsen fehl (Binary nicht da, Help leer), bleibt die
+    Fallback-Liste aus BASELT_PARAM_DEFINITIONS stehen. Der aktuell
+    gewaehlte Wert ueberlebt die Neufuellung, wenn er noch gueltig ist;
+    Signale sind blockiert (kein on_param_changed waehrend des Aufbuens —
+    gleiches Muster wie update_cache_type_options).
+    """
+    try:
+        if not is_basalt_model(window):
+            return
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return
+        slider_data = param_sliders.get("--kv")
+        if not isinstance(slider_data, dict):
+            return
+        combo = slider_data.get("combo")
+        if combo is None:
+            return
+        values = list(BASELT_KV_FALLBACK)
+        binary = (resolve_basalt(window).get("binary") or "").strip()
+        if binary and Path(binary).is_file():
+            try:
+                proc = subprocess.run([binary, "--help"], capture_output=True,
+                                      text=True, timeout=5)
+                parsed = _parse_basalt_kv_values(proc.stdout or "")
+                if parsed:
+                    values = parsed
+            except Exception:
+                pass
+        current = combo.currentText()
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for value in values:
+                combo.addItem(value)
+            if current in values:
+                combo.setCurrentIndex(combo.findText(current))
+            else:
+                default_idx = combo.findText(BASELT_KV_DEFAULT)
+                combo.setCurrentIndex(default_idx if default_idx >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
     except Exception:
         pass
 
@@ -387,6 +512,7 @@ def get_current_args(window) -> list:
         ctx_value = _get_context_size(window)
         if ctx_value is not None:
             args.extend(["--max-context", str(ctx_value)])
+        args.extend(_basalt_kv_args(window))
         args.extend(_basalt_sampling_args(window))
         return args
 
@@ -588,8 +714,10 @@ def _parse_custom_commands_text(text):
 
 
 # Flags, die der Basalt-Base-Command aus Slidern liefert und die daher im
-# Custom-Commands-Feld dedupliziert werden (Slider-Wert gewinnt).
-BASELT_MANAGED_FLAGS = {"--max-context"} | {
+# Custom-Commands-Feld dedupliziert werden (Slider-Wert gewinnt). --kv
+# stammt aus dem KV-Combo (nur bei Abweichung vom Default fp16 gesendet —
+# liegt das Combo auf Default, laeuft ein Custom-Eintrag durch).
+BASELT_MANAGED_FLAGS = {"--max-context", "--kv"} | {
     flag for flag, _is_float in BASELT_SAMPLING_MAP.values()
 }
 

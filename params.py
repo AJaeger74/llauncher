@@ -144,6 +144,26 @@ PARAM_DEFINITIONS_BASE = {
 }
 
 
+# Basalt-eigene Parameter: NICHT in PARAM_DEFINITIONS_BASE (llama.cpp),
+# sondern eigene Zeile(n), die nur im Basalt-Modus sichtbar sind
+# (command_builder.update_engine_param_ui, BASELT_ONLY_PARAMS). Die Combo-
+# Optionen werden dynamisch aus dem Basalt-Binary-`--help` geparst
+# (command_builder.update_basalt_kv_options); "options" ist die Fallback-
+# Liste (aus dem Engine-Help von Basalt v0.7.0 abgeleitet). Der Wert wird
+# nur gesendet, wenn er vom Default abweicht (--kv fehlt dann, damit
+# Basalts modell-eigene Defaults greifen; ein Custom-Commands-Feld-Eintrag
+# läuft via Dedupe-Mechanik alternative durch).
+BASELT_PARAM_DEFINITIONS = {
+    "--kv": {
+        "label_key": "param_kv_basalt",
+        "type": "combo",
+        "default": "fp16",
+        "options": ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8"],
+        "tooltip_key": "tooltip_kv_basalt",
+    },
+}
+
+
 def get_param_definitions():
     """PARAM_DEFINITIONS mit dynamischen Werten erstellen.
     

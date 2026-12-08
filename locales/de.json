@@ -101,6 +101,8 @@
   "msg_loaded_params": "\u2713 Geladene Parameter für PID {pid}: {count} externe Args",
   "param_flash_attn": "Flash Attention",
   "param_host": "Server Host",
+  "param_kv_basalt": "KV Cache",
+  "tooltip_kv_basalt": "KV-Cache-Format für Basalt (--kv). Wird nur gesendet, wenn er vom Standard fp16 abweicht — sonst gelten die modell-eigenen Defaults des Packs. Die Optionen werden aus dem Basalt-Binary-Help geparst.",
   "param_slot_save_path": "Slot Save Path",
   "param_parallel_slots": "Parallele Slots",
   "help_parser_k_type": "K-Typ",
