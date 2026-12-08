@@ -148,6 +148,19 @@ def main():
             temp_y = window.param_row_widgets['--temp']['label'].y()
             check("kv row visually between Context Size and Temperature",
                   ctx_y < kv_y < temp_y, f"y: ctx={ctx_y} kv={kv_y} temp={temp_y}")
+            # Ausrichtung: KV-Combo liegt im Wrapper wie die Slider-Zeilen —
+            # linke Kante bündig mit dem Context-Size-Slider (ein nacktes
+            # Combo sass 9px weiter links an der Spaltkante)
+            from PyQt6.QtWidgets import QSlider
+            parent_w = window.params_widget
+            kv_x = kv_combo.mapTo(parent_w, kv_combo.pos()).x()
+            c_field = window.param_row_widgets['-c']['field']
+            c_slider = next((c for c in c_field.children()
+                             if isinstance(c, QSlider)), None)
+            check("kv combo left edge aligned with Context Size slider",
+                  c_slider is not None
+                  and kv_x == c_slider.mapTo(parent_w, c_slider.pos()).x(),
+                  f"kv={kv_x} ctx={c_slider.mapTo(parent_w, c_slider.pos()).x() if c_slider else None}")
 
             # 2) Sampling-Sliderabweichung -> Basalt-Flag im Command
             # (Edit-Widget liegt in param_sliders, nicht in param_row_widgets)

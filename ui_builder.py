@@ -312,7 +312,8 @@ def build_llauncher_ui(window):
             window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
             
         elif config.get("type") == "combo":
-            # ComboBox für String-Optionen (cache-type-k/v, flash-attn)
+            # ComboBox für String-Optionen (cache-type-k/v, flash-attn,
+            # Basalt-KV --kv)
             combo = QComboBox()
             for opt in config["options"]:
                 combo.addItem(opt)
@@ -334,9 +335,23 @@ def build_llauncher_ui(window):
             if tooltip_key:
                 label.setToolTip(gettext(tooltip_key))
 
-            params_layout.addRow(label, combo)
+            if param_key in BASELT_PARAM_DEFINITIONS:
+                # Basalt-eigene Zeile: Combo in einen Wrapper legen wie die
+                # Slider-Zeilen (_create_slider_row: QWidget + QHBoxLayout
+                # ohne explizite Margins -> Style-Default-Margin 9px).
+                # Nackte Combos sassen 9px weiter links an der Spaltkante —
+                # damit die linke Kante mit Context Size/Temperature & Co.
+                # bündig ist, bekommt das Feld denselben Wrapper.
+                row_widget = QWidget()
+                row_layout = QHBoxLayout(row_widget)
+                row_layout.addWidget(combo)
+                field_widget = row_widget
+            else:
+                field_widget = combo
+
+            params_layout.addRow(label, field_widget)
             window.param_sliders[param_key] = {"combo": combo}
-            window.param_row_widgets[param_key] = {"label": label, "field": combo}
+            window.param_row_widgets[param_key] = {"label": label, "field": field_widget}
         
         elif config.get("type") == "text_input":
             # Einfaches Textfeld (z.B. --host)
