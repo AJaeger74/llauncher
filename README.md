@@ -168,8 +168,11 @@ model on a Mac.
 ├── presets.json      # Saved presets
 ├── benchmarks.json   # Benchmark results
 └── server.log        # Output of the last launched server; the child owns
-                      # the fd, so it survives closing the GUI (debug console
-                      # tails the file while the GUI is open)
+                      # the fd, so it survives closing the GUI. The debug
+                      # console tails it while the GUI is open; after a GUI
+                      # restart it also replays + follows the log of an
+                      # adopted still-running server — but only while a
+                      # Basalt/llama-server process holds the file open.
 
 ./                      # Project directory
 ├── llauncher.py              # Main window (~2184 lines)

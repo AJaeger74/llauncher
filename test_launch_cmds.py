@@ -133,6 +133,17 @@ def main():
     win = llmod.llauncher()
     win.show()
 
+    # Hermetisch gegen Live-Dienste: der GPU-Monitor pollt alle 2 s /slots
+    # gegen den Port aus der Dummy-Startup-Zeile (8080). Läuft dort ein
+    # echter Server, überschreibt dessen echter is_processing-Zustand den
+    # vom Dummy simulierten Running→Idle-Wechsel (T2 wurde damit
+    # environmentabhängig rot — Pitfall "Unit test result flips with the
+    # environment"). Der Monitor wird separat in test_gpu_monitor_basalt.py
+    # getestet; hier ist er nur Störfaktor. stop() ist idempotent.
+    _mon = getattr(win, 'gpu_monitor', None)
+    if _mon is not None:
+        _mon.stop()
+
     import gguf_utils
     gguf_utils.get_model_info = lambda *a, **k: {"arch": "llama"}
     gguf_utils.check_model_architecture = lambda *a, **k: None

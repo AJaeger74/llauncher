@@ -137,6 +137,11 @@ class llauncher(QMainWindow):
         self.external_args: Optional[dict] = None  # Externe Parameter vom laufenden Prozess
         self.external_runner_args: Optional[list] = None  # Echte Prozess-Args (für build_full_command)
         self.external_runner_pid: Optional[int] = None
+        # Tailer for the log of an ADOPTED external server (the internal
+        # ProcessRunner tails the log of servers it started itself).
+        self._server_log_tailer = None
+        self._server_log_tailer_pid = None
+        self._log_no_holder_pid = None  # pid already checked: holds no log
         self._preset_name = preset_name  # CLI preset (wird nach UI-Setup angewendet)
         self._current_preset = None  # aktives Preset-Dict (None = manuell / kein Preset geladen)
         
@@ -1693,6 +1698,7 @@ class llauncher(QMainWindow):
             else:
                 self.external_runner_pid = None
                 self.external_runner_args = None
+                self._stop_server_log_tailer()
 
                 self.status_label.setText(gettext("status_stopped"))
                 self._server_ready = False
@@ -2051,6 +2057,9 @@ class llauncher(QMainWindow):
                 workdir = _basalt_info.get("root") or str(Path(self.model_directory))
             else:
                 workdir = str(Path(self.llama_cpp_path))
+            # The runner truncates server.log on start and tails it itself —
+            # the adopted-server tailer must not double-feed the console.
+            self._stop_server_log_tailer()
             self.runner = ProcessRunner(args, workdir)
             started_runner = self.runner
             self.runner.output_signal.connect(on_output)
@@ -2093,6 +2102,78 @@ class llauncher(QMainWindow):
         """Prüft ob bereits ein llama-server läuft und passt UI entsprechend an."""
         from process_inspector import check_existing_process as pi_check
         pi_check(self)
+        self._manage_server_log_tailer()
+
+    def _stop_server_log_tailer(self):
+        """Stop the external server-log tailer if it is running."""
+        tailer = self._server_log_tailer
+        self._server_log_tailer = None
+        self._server_log_tailer_pid = None
+        if tailer is not None:
+            tailer.stop()
+            # The loop wakes within one poll interval; terminate() would
+            # kill a Python thread mid-decode, so just report a straggler.
+            if not tailer.wait(2000):
+                sys.stderr.write("[server.log] tailer did not stop in time\n")
+
+    def _on_server_log_line(self, line: str):
+        """Debug-console sink for the adopted server's log tailer."""
+        debug = getattr(self, 'debug_text', None)
+        if debug is not None:
+            debug.append(line)
+
+    def _manage_server_log_tailer(self):
+        """Show ~/.llauncher/server.log in the debug output for an adopted server.
+
+        After a GUI restart the previously started Basalt/llama-server keeps
+        running (detached) and keeps logging to server.log, but only the
+        internal ProcessRunner tails that file — so the debug output stayed
+        empty. When check_existing_process() adopts an external server and a
+        server process currently holds the log open, a ServerLogTailer
+        replays its recent content and follows it live. The internal runner
+        owns the log while it runs (it truncates the file on start), so the
+        tailer is only for the adopted-external case.
+        """
+        from process_inspector import find_log_holder
+        from process_runner import ServerLogTailer
+
+        runner = getattr(self, 'runner', None)
+        if runner is not None and runner.isRunning():
+            self._stop_server_log_tailer()
+            self._log_no_holder_pid = None
+            return
+
+        pid = getattr(self, 'external_runner_pid', None)
+        if pid is None:
+            self._stop_server_log_tailer()
+            self._log_no_holder_pid = None
+            return
+
+        tailer = self._server_log_tailer
+        if tailer is not None and tailer.isRunning():
+            if self._server_log_tailer_pid == pid:
+                return  # already tailing this server's log
+            self._stop_server_log_tailer()  # adopted pid changed underneath us
+        elif self._log_no_holder_pid == pid:
+            return  # known for this pid: nobody holds the log open
+
+        log_path = Path.home() / ".llauncher" / "server.log"
+        holder = find_log_holder(log_path)
+        if holder is None:
+            # No Basalt/llama-server process keeps the log open (e.g. the
+            # server was started manually in a terminal) — nothing to show.
+            self._log_no_holder_pid = pid
+            return
+
+        self._log_no_holder_pid = None
+        tailer = ServerLogTailer(log_path)
+        tailer.output_signal.connect(self._on_server_log_line)
+        self._server_log_tailer = tailer
+        self._server_log_tailer_pid = pid
+        debug = getattr(self, 'debug_text', None)
+        if debug is not None:
+            debug.append(f"--- server.log (PID {holder}) ---")
+        tailer.start()
     
     def show_bench_context_menu(self, pos):
         """Zeigt Kontextmenü für Benchmark-Tabelle mit 'Kopieren' Option."""
@@ -2469,6 +2550,7 @@ class llauncher(QMainWindow):
         from ui_persistence import save_window_state as up_save_state
         up_save_state(self)
         self.process_check_timer.stop()
+        self._stop_server_log_tailer()
 
         if self.runner and self.runner.isRunning():
             if not self.runner.terminate_process() or not self.runner.wait(3000):

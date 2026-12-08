@@ -16,6 +16,85 @@ from PyQt6.QtCore import QThread, pyqtSignal, Qt
 # Poll interval (seconds) while tailing the server log for the debug console
 LOG_TAIL_POLL_S = 0.25
 
+# Max bytes of existing log content replayed when adopting an already-running
+# server; anything older is skipped and only new lines are followed.
+LOG_TAIL_BACKREAD_BYTES = 256 * 1024
+
+
+class ServerLogTailer(QThread):
+    """Tails a server log file into the debug console.
+
+    Complements ProcessRunner's own tailing for the case where the launcher
+    did not start the server: after a GUI restart, the previously started
+    Basalt/llama-server keeps running (detached) and keeps logging to
+    ~/.llauncher/server.log. check_existing_process() adopts it, and this
+    tailer replays its recent content (last LOG_TAIL_BACKREAD_BYTES, ending
+    at a line boundary) and then follows it live until stop() is called.
+    """
+    output_signal = pyqtSignal(str)
+
+    def __init__(self, path, poll_s: float = LOG_TAIL_POLL_S):
+        super().__init__()
+        self._path = Path(path)
+        self._poll_s = poll_s
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        """Wake the poll loop; run() finishes within one poll interval."""
+        self._stop_event.set()
+
+    def run(self):
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        partial = ""
+        offset = 0
+        try:
+            reader = open(self._path, "rb")
+        except OSError:
+            return
+        try:
+            # Replay recent history first: jump backread bytes behind EOF
+            # and drop the partial line at the jump target.
+            try:
+                size = reader.seek(0, os.SEEK_END)
+                if size > LOG_TAIL_BACKREAD_BYTES:
+                    reader.seek(size - LOG_TAIL_BACKREAD_BYTES)
+                    reader.readline()
+                    offset = reader.tell()
+                else:
+                    reader.seek(0)   # size probe moved us to EOF; start over
+            except OSError:
+                pass
+            while not self._stop_event.is_set():
+                data = reader.read()
+                if data:
+                    offset += len(data)
+                    lines = (partial + decoder.decode(data)).split("\n")
+                    partial = lines.pop()
+                    for line in lines:
+                        self.output_signal.emit(line.strip())
+                else:
+                    # Nothing new: notice truncation underneath us (e.g. a
+                    # fresh internal launch) and start over. Only catches
+                    # truncations that a poll observes before new data pushes
+                    # the size past the old offset — the GUI lifecycle stops
+                    # this tailer before any internal launch, so the gap is
+                    # theoretical.
+                    try:
+                        if os.fstat(reader.fileno()).st_size < offset:
+                            reader.seek(0)
+                            offset = 0
+                            partial = ""
+                            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                    except OSError:
+                        break
+                self._stop_event.wait(self._poll_s)
+            tail = partial + decoder.decode(b"", final=True)
+            if tail.strip():
+                self.output_signal.emit(tail.strip())
+        finally:
+            reader.close()
+            self.quit()
+
 
 class ProcessRunner(QThread):
     output_signal = pyqtSignal(str)
