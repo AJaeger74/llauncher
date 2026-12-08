@@ -195,22 +195,22 @@ with a 400.
 - [x] Preset preview command for `.basalt` models (1edbd73)
 - [x] Version fingerprint in debug output (91b2604)
 - [x] Quote-aware custom-command parsing (7f42d5b)
-- [x] Legacy `test_basalt_integration.py` removed; `basalt_integration_test.py` fixed (b07e230)
+- [x] Legacy `test_basalt_integration.py` removed; `basalt_integration_test.py` fixed (b07e230) — later removed together with the whole unused library path (see Open Item 3)
 
 ## Test Coverage (verified 2026-12-08, all green)
 
 | Suite | Style | Result |
 |-------|-------|--------|
-| `test_basalt_command.py` | script | 11/11 |
+| `test_basalt_command.py` | script | 17/17 |
 | `test_basalt_context.py` | script | 23/23 |
 | `test_basalt_process.py` | unittest | 5/5 |
 | `test_gpu_monitor_basalt.py` | unittest | 22/22 |
 | `test_basalt_reasoning_effort.py` | script | pass |
 | `test_basalt_integration_complete.py` | script | pass |
+| `test_basalt_panel_ui.py` | script (offscreen E2E, real Qt widgets) | 15/15 |
 | `test_server_log_tailer.py` | script | pass |
-| `basalt_integration_test.py` | unittest | 53/53 |
 
-Run: `.venv/bin/python -m unittest test_basalt_process test_gpu_monitor_basalt basalt_integration_test`
+Run: `.venv/bin/python -m unittest test_basalt_process test_gpu_monitor_basalt`
 plus the script-style files directly (`.venv/bin/python test_basalt_command.py` etc.).
 
 ---
@@ -225,24 +225,31 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | `ProcessEngine` wrapper module | Not implemented as a separate wrapper; lifecycle lives in `process_runner.py`. |
 | Health-check endpoints module | Not needed: Basalt 0.7.0 provides `/health`, `/props`, `/metrics`, `/v1/status`, `/slots` itself; llauncher consumes `/slots` only. (`/stats` does not exist.) |
 | Prometheus metrics collection module | Not implemented. |
-| Circuit breaker / error-handling framework | Exists only in the optional library path (`basalt_integration.py`), not wired into the GUI. |
+| Circuit breaker / error-handling framework | Built only in the optional library path (`basalt_integration.py`), never wired into the GUI — the library path was removed on 2026-12-08 (see Open Item 3). |
 | Six-week phase plan | Collapsed into a single integration branch shipped in two days. |
 
 ## Open Items / Next Steps
 
-1. **README.md does not mention Basalt** — document engine selection, `.basalt`
-   model handling, and the custom-commands convention (server flags only, no
-   engine flags) there.
+1. **README.md Basalt documentation** — DONE (2026-12-08): the README now
+   carries a "Basalt Engine" section (setup/detection, command shape,
+   parameter panel in Basalt mode, custom-commands convention,
+   monitoring/logs/benchmarks).
 2. **`_calibrate_vbr` (llauncher.py) stays llama.cpp-only** — it reads
    `n_prompt_tokens`/`next_token`/`kv_bpv`. A Basalt variant needs its own
    concept; Basalt reports MTP draft statistics (`drafts_offered`/
    `drafts_accepted`) instead of `shed_offer`.
-3. **Optional library path is unused by the GUI** — `basalt_integration.py`,
-   `llauncher_integration.py`, `basalt_examples.py` (config management,
-   circuit breaker, metrics) are imported by nothing in the running app
-   (`llauncher_integration.py` has no importers). Decision needed: keep as an
-   optional library or remove. `basalt_integration_test.py` (53/53) covers
-   `basalt_integration.py` itself.
+3. **Optional library path removed** (2026-12-08) — `basalt_integration.py`,
+   `llauncher_integration.py`, `basalt_examples.py`, their test
+   (`basalt_integration_test.py`) and the matching docs
+   (`BASALT-INTEGRATION-README.md`, `DEPLOYMENT-GUIDE.md`) were deleted:
+   nothing in the running app imported them (the shipped integration is the
+   CLI-based path in `command_builder.py`, `basalt_utils.py`,
+   `process_runner.py`, `gpu_monitor.py`, `http_benchmark_thread.py`), and
+   the docs made a dead module look supported. Everything stays recoverable
+   from git history (commits 358f036/0ace797). Related first-wave docs
+   `INTEGRATION-PATTERNS.md`, `FINAL-SUMMARY.md`, `BASALT_INTEGRATION_FIXES.md`
+   describe the same dead architecture and are candidates for removal too —
+   not deleted yet (no approval).
 4. **Preset fix on the Andreas machine** — `~andreas/.llauncher/presets.json`
    is not writable by hermes; the Basalt preset's `custom_commands` must
    contain server flags (`--port`, `--kv`, `--ple-io`, `--vision dynamic`,
@@ -296,6 +303,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 1.0 | 2026-12-06 | Hermes | Initial draft (speculative phase plan) |
 | 2.0 | 2026-12-08 | Hermes | Rewritten to match implemented state; test results verified; open items from TODO.md consolidated |
 | 2.1 | 2026-12-08 | Hermes | Added parameter-mapping survey (llama.cpp <-> Basalt) and the decision: Basalt mode shows Basalt's own parameter names; -np and --max-running are not equated |
+| 2.2 | 2026-12-08 | Hermes | Basalt-mode UI implemented (item 7 done); README documented; unused library path removed (item 3) |
 
 ---
 
