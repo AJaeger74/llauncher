@@ -121,23 +121,25 @@ reaches Basalt — everything else runs through the custom-commands field.
   --max-context (N times the KV cost) — closest to llama's per-slot model,
   but still full context per slot, not divided.
 
-### Mapped pairs (semantically correct, currently unwired)
+### Mapped pairs (wired as of 2026-12-08)
 
 Basalt's sampling flags are server defaults for requests that leave them out
 ("over the model file's") — the same role llama.cpp server flags play, so
-these mappings are semantically sound:
+these mappings are semantically sound. Wiring lives in
+`command_builder.py` (`BASELT_PARAM_LABELS`, `BASELT_SAMPLING_MAP`,
+`update_engine_param_ui`):
 
 | llauncher (llama.cpp) | Basalt | Note |
 |----------------------|--------|------|
 | -c | --max-context | wired (0608dd2); llama divides -c by -np, Basalt is per conversation |
-| --top-p | --top-p | same name |
-| --top-k | --top-k | same name |
-| --min-p | --min-p | same name |
-| --temp | --temperature | name differs |
-| --repeat-penalty | --repetition-penalty | name differs |
-| --cache-type-k / --cache-type-v | --kv | COMBINED in Basalt; value sets differ (Basalt: int8/fp8/nvfp4/fp16 per model; llama: f16/q8_0/q4_0/...) |
-| --host / --port | --host / --port | both default 8080; Basalt currently custom-commands only |
-| -np | (not mapped) | see decision above; Basalt mode shows --max-running itself |
+| --temp | --temperature | wired; sent only on deviation from slider default |
+| --top-p | --top-p | wired; same name in both engines |
+| --top-k | --top-k | wired; same name in both engines |
+| --min-p | --min-p | wired; same name in both engines |
+| --repeat-penalty | --repetition-penalty | wired; sent only on deviation from slider default |
+| --cache-type-k / --cache-type-v | --kv | COMBINED in Basalt; value sets differ (Basalt: int8/fp8/nvfp4/fp16 per model; llama: f16/q8_0/q4_0/...) — rows hidden in Basalt mode, --kv stays custom-commands |
+| --host / --port | --host / --port | both default 8080; Basalt custom-commands only (--host row stays visible) |
+| -np | (not mapped) | row hidden in Basalt mode; --max-running is NOT its equivalent — see decision above; Basalt concurrency stays custom-commands |
 
 ### No Basalt counterpart
 
@@ -251,11 +253,30 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
    is not verifiable on this host (documented limitation).
 6. **Merge to `main`** — branch is green and self-contained; merge when the
    open documentation items are done.
-7. **Basalt-mode UI** — per the mapping decision above: show Basalt's own
-   parameter designations in Basalt mode (instead of relabeling llama.cpp
-   controls); -np and --max-running stay separate. Sampling sliders
-   (--top-p/--top-k/--min-p/--temp/--repeat-penalty) are the low-risk first
-   step if wiring is ever wanted.
+7. **Basalt-mode UI** — DONE (2026-12-08, branch `basalt-integration`):
+   Basalt mode shows Basalt's own parameter designations instead of
+   relabeled llama.cpp controls. Implemented as
+   `command_builder.update_engine_param_ui()`:
+   - Label switching for `-c`/`--max-context`, `--temp`/`--temperature`,
+     `--repeat-penalty`/`--repetition-penalty` (`--top-p`/`--top-k`/`--min-p`
+     keep their names in both engines).
+   - llama.cpp-only rows (`-n`, `-t`, `-b`, `-ngl` incl. "all"-checkbox,
+     `--flash-attn`, `--slot-save-path`, `--cache-type-k/v`, `-np`) are
+     hidden in Basalt mode via `window.param_row_widgets` (ui_builder
+     registers label+field per row); `-np` stays separate — it is NOT
+     mapped onto `--max-running` (semantics differ, see mapping section).
+   - Sampling sliders are wired: deviating values are sent as Basalt flags
+     (`--temperature`, `--top-p`, `--top-k`, `--min-p`,
+     `--repetition-penalty`); sliders at default send nothing so Basalt's
+     model-file defaults stay in effect. Custom-field entries for
+     slider-supplied flags are deduped (slider wins) — Basalt mode only.
+   - Triggered from every engine/model-change path: model selection, exe
+     change, config load, running-args load, preset load (safety net in
+     `storage.apply_preset`).
+   - Tests: `test_basalt_command.py` (17/17, incl. label switching,
+     visibility toggling, sampling send/defaults/dedupe) and
+     `test_basalt_panel_ui.py` (offscreen E2E with real Qt widgets:
+     15/15).
 
 ---
 
