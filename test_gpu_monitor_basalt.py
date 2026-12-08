@@ -118,9 +118,9 @@ BASALT_SLOTS = [
     {"id": 1, "n_ctx": 264100, "is_processing": True, "state": "running",
      "prompt_tokens": 120, "generated": 45, "ctx_used": 62954},
     # Idle-Slot mit gehaltenem KV-Cache für den nächsten Turn
-    # (service.py: held.get("ctx")). Darf NICHT in die CX-Summe
-    # einfließen — eine Summe über alle Slots zählt jeden gehaltenen
-    # Cache mit und wächst monoton über 100% (CX-Regression).
+    # (service.py: held.get("ctx")). Zählt mit in die CX-Summe — der
+    # gehaltene Cache ist die reale Belegung, die auch eine neu
+    # gestartete GUI zwischen den Turns zeigen soll (sonst steht CX auf 0).
     {"id": 2, "n_ctx": 264100, "is_processing": False, "state": "idle",
      "prompt_tokens": 0, "generated": 0, "ctx_used": 72433},
 ]
@@ -130,19 +130,21 @@ class TestBasaltSlotsParsing(unittest.TestCase):
     def setUp(self):
         self.monitor = GPUMonitor()
 
-    def test_counts_active_slots_only(self):
-        # Nur der aktive Slot zählt: 62954, nicht 62954+72433 (gehaltener
-        # Cache des Idle-Slots 2) — sonst wächst CX monotone über 100%.
+    def test_counts_all_slots_incl_idle_held_cache(self):
+        # Aktiver Slot (62954) + Idle-Slot mit gehaltenem Cache (72433):
+        # beide zählen — die Summe ist 135387, nicht nur 62954.
         result = self.monitor._parse_basalt_slots(BASALT_SLOTS)
-        self.assertEqual(result["used_tokens"], 62954)
+        self.assertEqual(result["used_tokens"], 62954 + 72433)
         self.assertEqual(result["ctx"], 264100)
         self.assertEqual(result["prompt_tokens"], 120)
         self.assertEqual(result["decoded_tokens"], 45)
 
-    def test_all_idle_shows_zero(self):
+    def test_all_idle_still_counts_held_cache(self):
+        # Kein Slot aktiv, aber gehaltenen Caches vorhanden: CX zeigt die
+        # Belegung weiter (nicht 0) — der Fall „GUI neu gestartet, idle".
         idle = [dict(slot, is_processing=False) for slot in BASALT_SLOTS]
         result = self.monitor._parse_basalt_slots(idle)
-        self.assertEqual(result["used_tokens"], 0)
+        self.assertEqual(result["used_tokens"], 62954 + 72433)
         self.assertFalse(result["any_processing"])
 
     def test_processing_detected_on_any_slot(self):
@@ -163,11 +165,13 @@ class TestBasaltSlotsParsing(unittest.TestCase):
         self.assertEqual(result["used_tokens"], 15)
         self.assertEqual(result["ctx"], 4096)
 
-    def test_idle_without_ctx_used_counts_zero(self):
+    def test_idle_without_ctx_used_falls_back_to_prompt_generated(self):
+        # Fällt ctx_used aus, zählt der Fallback prompt+generated — auch
+        # bei Idle-Slots (in echten Payloads sind die bei idle 0).
         slots = [{"n_ctx": 4096, "is_processing": False,
                   "prompt_tokens": 10, "generated": 5}]
         result = self.monitor._parse_basalt_slots(slots)
-        self.assertEqual(result["used_tokens"], 0)
+        self.assertEqual(result["used_tokens"], 15)
 
     def test_omits_llama_only_fields(self):
         result = self.monitor._parse_basalt_slots(BASALT_SLOTS)
@@ -218,7 +222,8 @@ class TestSchemaSniffing(unittest.TestCase):
         monitor._window = window
         with patch.object(gm.subprocess, "run", return_value=fake):
             result = monitor._query_slots()
-        self.assertIsNotNone(result)
+        if result is None:
+            raise AssertionError("_query_slots returned None")
         return result
 
     def test_basalt_payload_even_without_basalt_ui_state(self):
@@ -226,7 +231,7 @@ class TestSchemaSniffing(unittest.TestCase):
         # entscheidet: Basalt-Felder werden ausgewertet.
         win = FakeWindow(exe="llama-server", model="/models/q.gguf")
         result = self._query_with_payload(BASALT_SLOTS, window=win)
-        self.assertEqual(result["used_tokens"], 62954)
+        self.assertEqual(result["used_tokens"], 62954 + 72433)
         self.assertNotIn("kv_bpv", result)
 
     def test_llama_payload_without_window(self):
