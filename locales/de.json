@@ -103,6 +103,8 @@
   "param_host": "Server Host",
   "param_kv_basalt": "KV Cache",
   "tooltip_kv_basalt": "KV-Cache-Format für Basalt (--kv). Wird nur gesendet, wenn er vom Standard fp16 abweicht — sonst gelten die modell-eigenen Defaults des Packs. Die Optionen werden aus dem Basalt-Binary-Help geparst.",
+  "param_max_running": "Max Running",
+  "tooltip_max_running": "Maximal parallele Läufe (Basalt --max-running, Bereich 1–64). Standard 64 = so viele Läufe, wie das Modell zulässt — dann wird kein Flag gesendet und das Modell-Default greift. Liegt der Wert über dem Cap des Modells, lehnt Basalt den Start ab (Fehlermeldung nennt Modell und Limit).",
   "param_slot_save_path": "Slot Save Path",
   "param_parallel_slots": "Parallele Slots",
   "help_parser_k_type": "K-Typ",

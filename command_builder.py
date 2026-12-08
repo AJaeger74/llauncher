@@ -71,8 +71,19 @@ BASELT_HIDDEN_PARAMS = (
 # Basalt-only-Parameter: im llama.cpp-Modus ausgeblendet, im Basalt-Modus
 # sichtbar. --kv ist bei Basalt EIN kombiniertes Flag (llama.cpp teilt den
 # KV-Cache in --cache-type-k/--cache-type-v — die Zeilen sind hier
-# BASELT_HIDDEN_PARAMS).
-BASELT_ONLY_PARAMS = ("--kv",)
+# BASELT_HIDDEN_PARAMS). --max-running sitzt an der Position der -np-Zeile
+# (build_order verankert sie via insert_after) — -np und --max-running
+# werden NICHT ueber dieselbe Zeile abgebildet (Semantik, siehe
+# BASALT-PLAN.md), sondern haben je eine eigene Zeile.
+BASELT_ONLY_PARAMS = ("--kv", "--max-running")
+
+# Default des Basalt-Sliders --max-running (Range 1..64): 64 = "so viele
+# Läufe, wie das Modell zulässt". Sendeverhalten deviation-only — liegt
+# der Slider auf 64, wird kein Flag gesendet und Basalts eigenes
+# Default ("the model's most") greift. Ein fest gesendeter Wert koennte
+# das Modell-Cap ueberschreiten; Basalt lehnt das beim Start ab
+# (docs/architecture/batching.md).
+BASELT_MAX_RUNNING_DEFAULT = 64
 
 # Default des Basalt-Flags --kv (Engine-Help: "default fp16"). Das Combo-
 # Feld sendet --kv nur bei Abweichung davon (gleiche Regel wie die
@@ -276,6 +287,35 @@ def _basalt_kv_args(window) -> list:
         if not value or value == BASELT_KV_DEFAULT:
             return []
         return ["--kv", value]
+    except Exception:
+        return []
+
+
+def _basalt_max_running_args(window) -> list:
+    """--max-running aus dem Slider — nur bei Abweichung vom Default 64.
+
+    Default 64 heisst "so viele Laeufe, wie das Modell zulaesst": dann
+    wird kein Flag gesendet und Basalts eigenes Default ("the model's
+    most") greift — gleiche Regel wie Sampling-Slider und --kv. Ein
+    fester Sende-Wert koennte das Modell-Cap ueberschreiten; Basalt
+    lehnt Starts mit zu vielen Slots ab (Engine-Fehlermeldung nennt
+    Modell + Limit); ueber dem Cap zu liegen ist eine bewusste
+    Bedienungs-Entscheidung.
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return []
+        slider_data = param_sliders.get("--max-running")
+        if not isinstance(slider_data, dict):
+            return []
+        slider_widget = slider_data.get("slider")
+        if slider_widget is None:
+            return []
+        value = int(slider_widget.value())
+        if value == BASELT_MAX_RUNNING_DEFAULT:
+            return []
+        return ["--max-running", str(value)]
     except Exception:
         return []
 
@@ -513,6 +553,7 @@ def get_current_args(window) -> list:
         if ctx_value is not None:
             args.extend(["--max-context", str(ctx_value)])
         args.extend(_basalt_kv_args(window))
+        args.extend(_basalt_max_running_args(window))
         args.extend(_basalt_sampling_args(window))
         return args
 
@@ -713,11 +754,12 @@ def _parse_custom_commands_text(text):
     return args
 
 
-# Flags, die der Basalt-Base-Command aus Slidern liefert und die daher im
-# Custom-Commands-Feld dedupliziert werden (Slider-Wert gewinnt). --kv
-# stammt aus dem KV-Combo (nur bei Abweichung vom Default fp16 gesendet —
-# liegt das Combo auf Default, laeuft ein Custom-Eintrag durch).
-BASELT_MANAGED_FLAGS = {"--max-context", "--kv"} | {
+# Flags, die der Basalt-Base-Command aus Slidern/Combos liefert und die
+# daher im Custom-Commands-Feld dedupliziert werden (Widget-Wert gewinnt).
+# --kv stammt aus dem KV-Combo, --max-running aus dem Slider (beide nur
+# bei Abweichung vom Default gesendet — liegt das Widget auf Default,
+# laeuft ein Custom-Eintrag durch).
+BASELT_MANAGED_FLAGS = {"--max-context", "--kv", "--max-running"} | {
     flag for flag, _is_float in BASELT_SAMPLING_MAP.values()
 }
 

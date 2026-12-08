@@ -604,6 +604,42 @@ def test_basalt_kv_custom_passthrough_and_dedupe():
     assert args2.count("--kv") == 1 and args2[args2.index("--kv") + 1] == "nvfp4", f"got {args2}"
 
 
+def test_basalt_max_running_only_on_deviation():
+    """Max-Running-Slider sendet --max-running nur bei Abweichung vom
+    Default 64 ("so viele Läufe, wie das Modell zulässt" -> kein Flag,
+    Basalts eigenes Default greift)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model)
+    window.param_sliders["--max-running"] = {"slider": FakeSlider(64)}
+    args = get_current_args(window)
+    assert "--max-running" not in args, f"--max-running bei Default gesendet: {args}"
+    window.param_sliders["--max-running"] = {"slider": FakeSlider(4)}
+    args = get_current_args(window)
+    assert "--max-running" in args and args[args.index("--max-running") + 1] == "4", f"got {args}"
+
+
+def test_basalt_max_running_custom_passthrough_and_dedupe():
+    """Custom-Commands-Feld --max-running: laeuft durch, wenn der Slider
+    auf Default 64 steht (Base liefert --max-running nicht); weicht der
+    Slider ab, gewinnt der Slider (Dedupe)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    custom = "--port 8080\n--max-running 2"
+    # Slider auf Default -> Custom-Eintrag passt durch
+    window = make_window(tmp, model, custom=custom)
+    window.param_sliders["--max-running"] = {"slider": FakeSlider(64)}
+    args = get_full_args(window)
+    assert args.count("--max-running") == 1 and args[args.index("--max-running") + 1] == "2", f"got {args}"
+    # Sliderabweichung -> Slider gewinnt, Custom-Eintrag faellt raus
+    window2 = make_window(tmp, model, custom=custom)
+    window2.param_sliders["--max-running"] = {"slider": FakeSlider(4)}
+    args2 = get_full_args(window2)
+    assert args2.count("--max-running") == 1 and args2[args2.index("--max-running") + 1] == "4", f"got {args2}"
+
+
 def test_basalt_kv_row_visibility():
     """Die KV-Combo-Zeile (--kv, BASELT_ONLY_PARAMS) ist im llama.cpp-Modus
     ausgeblendet und im Basalt-Modus sichtbar — umgekehrte Regel zu

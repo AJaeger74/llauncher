@@ -104,6 +104,8 @@
   "param_host": "Server Host",
   "param_kv_basalt": "KV Cache",
   "tooltip_kv_basalt": "KV cache format for Basalt (--kv). Sent only when it deviates from the default fp16 — otherwise the pack's own model defaults apply. Options are parsed from the Basalt binary help.",
+  "param_max_running": "Max Running",
+  "tooltip_max_running": "Maximum concurrent runs (Basalt --max-running, range 1–64). Default 64 = as many runs as the model allows — no flag is sent then, the model default applies. A value above the model's cap makes Basalt refuse the start (error names model and limit).",
   "param_slot_save_path": "Slot Save Path",
   "param_parallel_slots": "Parallel Slots",
   "help_parser_k_type": "K-Type",

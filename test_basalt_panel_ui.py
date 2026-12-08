@@ -162,6 +162,20 @@ def main():
                   and kv_x == c_slider.mapTo(parent_w, c_slider.pos()).x(),
                   f"kv={kv_x} ctx={c_slider.mapTo(parent_w, c_slider.pos()).x() if c_slider else None}")
 
+            # 1e) Max-Running-Zeile: sichtbar im Basalt-Modus, an der
+            #     Position der -np-Zeile (build_order: insert_after "-np")
+            #     — sichtbar zwischen KV Cache und Temperature
+            mr_row = window.param_row_widgets.get('--max-running')
+            check("max-running row visible in Basalt mode",
+                  mr_row is not None and mr_row['label'].isVisible() and mr_row['field'].isVisible(),
+                  f"row={mr_row is not None}")
+            check("max-running row built at the -np position",
+                  '--max-running' in row_keys and row_keys.index('--max-running') == row_keys.index('-np') + 1,
+                  str(row_keys[:8]))
+            mr_y = window.param_row_widgets['--max-running']['label'].y()
+            check("max-running visually between KV Cache and Temperature",
+                  kv_y < mr_y < temp_y, f"y: kv={kv_y} mr={mr_y} temp={temp_y}")
+
             # 2) Sampling-Sliderabweichung -> Basalt-Flag im Command
             # (Edit-Widget liegt in param_sliders, nicht in param_row_widgets)
             temp_sliders = window.param_sliders.get('--temp')
@@ -193,6 +207,20 @@ def main():
             args = get_full_args(window)
             check("no --kv at default fp16", '--kv' not in args, str(args))
 
+            # 2c) Max-Running-Slider: Abweichung -> --max-running im
+            #     Command; auf Default 64 -> kein --max-running (Basalt's
+            #     eigenes Default "the model's most" greift)
+            mr_slider = window.param_sliders['--max-running']['slider']
+            mr_slider.setValue(4)
+            app.processEvents()
+            args = get_full_args(window)
+            check("--max-running 4 in command on deviation",
+                  '--max-running' in args and args[args.index('--max-running') + 1] == '4', str(args))
+            mr_slider.setValue(64)
+            app.processEvents()
+            args = get_full_args(window)
+            check("no --max-running at default 64", '--max-running' not in args, str(args))
+
             # 3) Zurueck zu .gguf -> Labels + Sichtbarkeit zurueck
             idx_gguf = -1
             for i in range(window.model_combo.count()):
@@ -223,6 +251,8 @@ def main():
                   window.exe_line.text())
             check("kv row hidden in llama mode",
                   not window.param_row_widgets['--kv']['label'].isVisible())
+            check("max-running row hidden in llama mode",
+                  not window.param_row_widgets['--max-running']['label'].isVisible())
 
             # Debug-Panel zeigt Engine-Marker im Basalt-Modus noch einmal
             window.model_combo.setCurrentIndex(idx)
@@ -244,7 +274,7 @@ def main():
                 "model_directory": str(install / "models"),
                 "selected_model": str(basalt_model),
                 "params": {},
-                "custom_commands": "--port 8080\n--kv nvfp4",
+                "custom_commands": "--port 8080\n--kv nvfp4\n--max-running 2",
             })
             app.processEvents()
             check("apply_preset sets basalt_path",
@@ -257,6 +287,9 @@ def main():
             check("apply_preset routes custom --kv to combo",
                   window.param_sliders['--kv']['combo'].currentText() == 'nvfp4',
                   window.param_sliders['--kv']['combo'].currentText())
+            check("apply_preset routes custom --max-running to slider",
+                  window.param_sliders['--max-running']['slider'].value() == 2,
+                  str(window.param_sliders['--max-running']['slider'].value()))
         finally:
             window.close()
             app.processEvents()

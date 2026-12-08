@@ -275,19 +275,30 @@ def build_llauncher_ui(window):
     # (command_builder.update_engine_param_ui blendet llama.cpp-only-Zeilen
     # im Basalt-Modus aus): {"label": Label-Widget, "field": Feld-Widget}.
     window.param_row_widgets = {}
-    # Build-Reihenfolge: Basalt-eigene Zeilen (BASELT_PARAM_DEFINITIONS, z.B.
-    # das KV-Combo --kv) direkt HINTER Context Size (-c). Im Basalt-Modus
-    # liegen die llama-only-Zeilen dazwischen ausgeblendet — das KV-Combo
-    # steht damit sichtbar zwischen Context Size und Temperature; im
-    # llama.cpp-Modus bleibt es unsichtbar. Die Optionen fuellt
+    # Build-Reihenfolge: Basalt-eigene Zeilen (BASELT_PARAM_DEFINITIONS)
+    # werden über "insert_after" hinter den jeweiligen llama.cpp-Key
+    # verankert (--kv hinter Context Size, --max-running an die Position
+    # der -np-Zeile). Im Basalt-Modus liegen die ausgeblendeten
+    # llama.cpp-only-Zeilen dazwischen — sichtbar steht --max-running so
+    # zwischen KV Cache und Temperature; im llama.cpp-Modus sind alle
+    # Basalt-Zeilen unsichtbar. Die --kv-Optionen füllt
     # command_builder.update_basalt_kv_options() dynamisch aus dem
     # Basalt-Binary-`--help`; config["options"] ist die Fallback-Liste.
     from params import BASELT_PARAM_DEFINITIONS
+    basalt_rows_by_anchor = {}
+    for basalt_key, basalt_config in BASELT_PARAM_DEFINITIONS.items():
+        anchor = basalt_config.get("insert_after", "-c")
+        basalt_rows_by_anchor.setdefault(anchor, []).append(basalt_key)
     build_order = {}
     for param_key, config in window.PARAM_DEFINITIONS.items():
         build_order[param_key] = config
-        if param_key == "-c":
-            build_order.update(BASELT_PARAM_DEFINITIONS)
+        for basalt_key in basalt_rows_by_anchor.get(param_key, ()):
+            build_order[basalt_key] = BASELT_PARAM_DEFINITIONS[basalt_key]
+    # Sicherheitsnetz: Anker nicht gefunden (Key umbenannt/entfernt) ->
+    # Basalt-Zeile ans Ende hängen statt sie zu verlieren.
+    for basalt_key, basalt_config in BASELT_PARAM_DEFINITIONS.items():
+        if basalt_key not in build_order:
+            build_order[basalt_key] = basalt_config
     for param_key, config in build_order.items():
         if config.get("type") == "float_slider":
             # Float-Slider: Ausgelagert nach float_slider_sync.py

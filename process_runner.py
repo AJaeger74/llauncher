@@ -582,6 +582,25 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
         if key == '--cont-batching':
             continue
 
+        # Basalt: --max-running aus dem adoptierten Server in den
+        # Max-Running-Slider spiegeln (Widget ist beim Start die einzige
+        # Quelle fuer --max-running; ein abweichender Custom-Eintrag
+        # würde sonst vom Dedupe verschluckt, ohne dass der Slider es
+        # zeigt). setValue clamped auf 1..64; der Sync-Handler schreibt
+        # das Edit-Feld.
+        if is_basalt and key == '--max-running':
+            mr_sliders = getattr(window, 'param_sliders', None)
+            mr_data = mr_sliders.get('--max-running') if isinstance(mr_sliders, dict) else None
+            mr_slider = mr_data.get('slider') if isinstance(mr_data, dict) else None
+            try:
+                mr_value = int(value)
+            except (TypeError, ValueError):
+                mr_value = None
+            if mr_slider is not None and mr_value is not None:
+                mr_slider.setValue(mr_value)
+                managed_args['--max-running'] = value
+                continue
+
         # Basalt: --kv kommt aus dem KV-Combo (command_builder._basalt_kv_args
         # sendet es nur bei Abweichung vom Default fp16). Ein adoptierter
         # Server traegt seinen echten --kv-Wert — der wird ins Combo

@@ -455,16 +455,19 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         custom_text = preset.get("custom_commands", "")
         window.custom_cmd_edit.setText(custom_text)
 
-    # Basalt: --kv aus custom_commands ins KV-Combo spiegeln (alte Presets
-    # tragen --kv nur im Custom-Commands-Feld, nicht in params). Preset-
-    # params haben Vorrang — die wurden schon im Loop oben applied. Beim
-    # Start gewinnt der Combo-Wert (BASELT_MANAGED_FLAGS-Dedupe), die
-    # Anzeige entspricht damit dem echten Verhalten.
+    # Basalt: Widget-Werte aus custom_commands spiegeln (alte Presets
+    # tragen --kv/--max-running nur im Custom-Commands-Feld, nicht in
+    # params). Preset-params haben Vorrang — die wurden schon im Loop
+    # oben applied. Beim Start gewinnt der Widget-Wert (Dedupe
+    # BASELT_MANAGED_FLAGS), die Anzeige entspricht damit dem echten
+    # Verhalten.
     try:
-        if preset_model.lower().endswith(".basalt") and "--kv" not in preset.get("params", {}):
+        if preset_model.lower().endswith(".basalt"):
             from command_builder import _parse_custom_commands_text
             custom_tokens = _parse_custom_commands_text(preset.get("custom_commands", ""))
-            if "--kv" in custom_tokens:
+            preset_params = preset.get("params", {})
+            # --kv (Combo)
+            if "--kv" not in preset_params and "--kv" in custom_tokens:
                 kv_idx = custom_tokens.index("--kv")
                 if kv_idx + 1 < len(custom_tokens):
                     combo_data = window.param_sliders.get("--kv")
@@ -477,6 +480,17 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                                 combo.setCurrentText(kv_value)
                             finally:
                                 combo.blockSignals(False)
+            # --max-running (Slider)
+            if "--max-running" not in preset_params and "--max-running" in custom_tokens:
+                mr_idx = custom_tokens.index("--max-running")
+                if mr_idx + 1 < len(custom_tokens):
+                    mr_data = window.param_sliders.get("--max-running")
+                    mr_slider = mr_data.get("slider") if isinstance(mr_data, dict) else None
+                    if mr_slider is not None:
+                        try:
+                            mr_slider.setValue(int(custom_tokens[mr_idx + 1]))
+                        except (TypeError, ValueError):
+                            pass
     except Exception:
         pass
     

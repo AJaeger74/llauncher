@@ -226,6 +226,14 @@ The model is a positional argument — never `-m`/`--model`.
   effect. Presets carry it in `params`; loading a preset whose
   custom-commands field has `--kv`, or adopting a running server, routes
   the value into the combo.
+- A **Max Running** slider (`--max-running`, range 1–64) sits at the
+  position of the `-np` row. Default 64 means "as many concurrent runs as
+  the model allows" and sends no flag; any other value is sent as
+  `--max-running`. Basalt refuses a start that asks for more slots than
+  the model's cap (the error names model and limit), so values above it
+  are a deliberate choice. Presets carry it in `params`; adopting a
+  running server or loading a legacy preset routes the value into the
+  slider.
 
 ### Custom-Commands Convention
 
@@ -237,17 +245,17 @@ Basalt tuning flags go in the Custom-Commands field — server flags only
 --ple-io ram
 --vision dynamic
 --alias mymodel
---max-running 4
 ```
 
 Do not copy engine-child flags from the process line (`--serve`, `--grammar`,
 `--gpu`, ...) — the server spawns and manages the engine itself and passes
 grammar enforcement on by default. KV is a single combined flag in Basalt
 (`--kv`), not per-tensor `--cache-type-k/v` — the Basalt-mode panel has a
-dedicated KV combo for it, and a `--kv` entry in this field only takes
-effect while the combo sits at its default (`fp16`). Entries for
-slider/combo-supplied flags (`--max-context`, sampling, `--kv`) are deduped
-in favor of the widget value.
+dedicated KV combo for it. `--max-running` has a dedicated slider (see
+above); a `--kv` or `--max-running` entry in this field only takes effect
+while the matching widget sits at its default. Entries for
+slider/combo-supplied flags (`--max-context`, sampling, `--kv`,
+`--max-running`) are deduped in favor of the widget value.
 
 ### Monitoring, Logs, Benchmarks
 
