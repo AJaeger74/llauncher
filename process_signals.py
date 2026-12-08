@@ -17,7 +17,10 @@ def start_gpu_monitor(window) -> None:
     
     if not hasattr(window, "gpu_monitor") or window.gpu_monitor is None:
         window.gpu_monitor = GPUMonitor()
-        window.gpu_monitor._window = window  # for dynamic host resolution
+    # Immer (re-)assignen: der Monitor kann schon von ui_builder erstellt
+    # worden — dort wird _window inzwischen auch gesetzt, die
+    # Zuweisung hier repariert bestehende Instanzen absichtlich mit.
+    window.gpu_monitor._window = window  # for engine detection + dynamic host resolution
     
     if not window.gpu_monitor.isRunning():
         window.gpu_monitor.start()

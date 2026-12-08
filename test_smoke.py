@@ -85,6 +85,16 @@ def main():
             # test + TODO, not in this smoke test.
             print('GUI constructed; native server resolved:', args[0])
 
+            # Regression: der sofort gestartete GPU-Monitor (ui_builder) muss
+            # seinen Window verdrahtet bekommen — Engine-Erkennung
+            # (Basalt- vs. llama.cpp-/slots-Parsing) und Host/Port-Auflösung
+            # lesen den Window-Zustand darüber. Ohne _window parsen
+            # Basalt-Payloads der llama.cpp-Zweig leer aus (CX: 0/...).
+            monitor = getattr(window, 'gpu_monitor', None)
+            assert monitor is not None, 'gpu_monitor not created during UI construction'
+            assert monitor._window is window, \
+                'gpu_monitor._window not wired at construction'
+
             output, codes = [], []
             # workdir = binary's directory: always exists, unlike
             # window.llama_cpp_path (points into the empty temp home)

@@ -31,7 +31,7 @@ class GPUMonitor(QThread):
     def __init__(self):
         super().__init__()
         self._running = False
-        self._window: object = None  # set by start_gpu_monitor() for dynamic host resolution
+        self._window: object = None  # set at creation (ui_builder, process_signals, benchmark_manager): engine detection + host resolution
         self.slots_port = "8080"
         self.slots_url = "http://localhost:8080/slots"  # legacy fallback
 

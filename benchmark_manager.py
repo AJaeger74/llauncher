@@ -46,6 +46,7 @@ class BenchmarkManager:
         if not hasattr(self.window, 'gpu_monitor') or not self.window.gpu_monitor.isRunning():
             from gpu_monitor import GPUMonitor
             self.window.gpu_monitor = GPUMonitor()
+            self.window.gpu_monitor._window = self.window  # Engine-Erkennung + Host/Port-Auflösung
             self.window.gpu_monitor.gpu_update.connect(self.window.update_gpu_display)
             self.window.gpu_monitor.start()
         

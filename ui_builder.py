@@ -819,6 +819,11 @@ def build_llauncher_ui(window):
 
     # ========== GPU-MONITOR SOFORT STARTEN ==========
     window.gpu_monitor = GPUMonitor()
+    # _window muss bei der Erstellung gesetzt werden: Engine-Erkennung
+    # (Basalt- vs. llama.cpp-/slots-Parsing) und Host/Port-Auflösung lesen
+    # den Window-Zustand darüber. Ohne Verdrahtung bleibt _is_basalt()
+    # falsch und der llama.cpp-Parser liest Basalt-Payloads leer aus.
+    window.gpu_monitor._window = window
     window.gpu_monitor.gpu_update.connect(lambda data: window.update_gpu_display(data))
     window.gpu_monitor.start()
 
