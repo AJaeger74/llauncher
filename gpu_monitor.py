@@ -247,11 +247,12 @@ class GPUMonitor(QThread):
                 )
                 if result.returncode == 0:
                     values = [v.strip() for v in result.stdout.strip().split(",")]
-                    # First 5 values are ints, last one (power.draw) may be float like "45.5"
+                    # utilization/memory are ints; temperature.gpu may be a
+                    # decimal (e.g. "54.95"), so parse it as float and round.
                     parsed_values = []
                     for i, v in enumerate(values[:5]):
                         try:
-                            parsed_values.append(int(v))
+                            parsed_values.append(int(float(v)))
                         except ValueError:
                             parsed_values.append(0)
                     # Power draw is decimal string like "45.5W", parse just the number
