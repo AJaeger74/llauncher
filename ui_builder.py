@@ -268,6 +268,10 @@ def build_llauncher_ui(window):
     params_layout.setHorizontalSpacing(12)
 
     window.param_sliders = {}
+    # Widget-Referenzen pro Parameter-Zeile fuer die Engine-Umschaltung
+    # (command_builder.update_engine_param_ui blendet llama.cpp-only-Zeilen
+    # im Basalt-Modus aus): {"label": Label-Widget, "field": Feld-Widget}.
+    window.param_row_widgets = {}
     for param_key, config in window.PARAM_DEFINITIONS.items():
         if config.get("type") == "float_slider":
             # Float-Slider: Ausgelagert nach float_slider_sync.py
@@ -289,6 +293,7 @@ def build_llauncher_ui(window):
             
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = slider_dict
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
             
         elif config.get("type") == "combo":
             # ComboBox für String-Optionen (cache-type-k/v, flash-attn)
@@ -315,6 +320,7 @@ def build_llauncher_ui(window):
 
             params_layout.addRow(label, combo)
             window.param_sliders[param_key] = {"combo": combo}
+            window.param_row_widgets[param_key] = {"label": label, "field": combo}
         
         elif config.get("type") == "text_input":
             # Einfaches Textfeld (z.B. --host)
@@ -336,6 +342,7 @@ def build_llauncher_ui(window):
 
             params_layout.addRow(label, text_edit)
             window.param_sliders[param_key] = {"edit": text_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": text_edit}
         
         elif config.get("type") == "path_input":
             # Pfad-Eingabe mit Browse-Button (z.B. --slot-save-path)
@@ -372,6 +379,7 @@ def build_llauncher_ui(window):
 
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = {"edit": path_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
         
         elif config.get("type") == "file_input":
             # Datei-Eingabe mit Select/Löschen-Buttons (z.B. benchmark_file_path)
@@ -413,6 +421,7 @@ def build_llauncher_ui(window):
             
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = {"edit": file_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
         
         elif config.get("type") == "slider":
             # Integer-Slider: Ausgelagert nach float_slider_sync.py
@@ -433,8 +442,10 @@ def build_llauncher_ui(window):
                 label.setToolTip(gettext(tooltip_key))
             
             # Label-Referenz merken: beim Engine-Wechsel (llama.cpp <-> Basalt)
-            # schreibt command_builder.update_engine_context_label() den
-            # Flag-Namen hinter dem Label um (-c <-> --max-context)
+            # schreibt command_builder.update_engine_param_ui() den
+            # Flag-Namen hinter das Label (-c <-> --max-context, ...);
+            # zusaetzlich geht der Verweis in window.param_row_widgets
+            # (unten), damit Basalt-Modus-Zeilen ausgeblendet werden koennen
             slider_dict["label"] = label
             
             # Sonderfall: -ngl (GPU layers) mit "all" Checkbox
@@ -478,10 +489,15 @@ def build_llauncher_ui(window):
                 
                 params_layout.addRow(label_widget, row_widget)
                 window.ngl_all_checkbox = ngl_all_checkbox  # Für get_current_args verfügbar
+                # Beim Ausblenden (Basalt-Modus) muss die ganze Label-Zeile
+                # inkl. "all"-Checkbox weg -> label_widget als Referenz.
+                row_label_widget = label_widget
             else:
                 params_layout.addRow(label, row_widget)
+                row_label_widget = label
             
             window.param_sliders[param_key] = slider_dict
+            window.param_row_widgets[param_key] = {"label": row_label_widget, "field": row_widget}
     
     # Separator line for visual separation
     separator = QFrame()

@@ -37,6 +37,50 @@ from gguf_utils import get_binary_path
 #   <root>/models/NAME.basalt    Modelldateien
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Basalt-Modus: Parameter-Panel-Umschaltung und Sampling-Mapping
+#
+# Entscheidung (BASALT-PLAN.md, "Parameter Mapping"): Im Basalt-Modus zeigt
+# das Panel Basalts EIGENE Parameterbezeichnungen — keine umetikettierten
+# llama.cpp-Regler. -np und --max-running werden NICHT gleichgesetzt
+# (unterschiedliche Semantik: llama teilt -c durch -np, Basalts
+# --max-context ist pro Konversation). llama.cpp-only-Parameter werden im
+# Basalt-Modus ausgeblendet.
+# ---------------------------------------------------------------------------
+
+# llama.cpp-Key -> Basalt-Flag (Label-Klammer folgt der aktiven Engine).
+# Nur Parameter mit gleicher Semantik (Basalt-Sampling-Defaults sind
+# Server-Defaults fuer Requests, die keins setzen — wie bei llama.cpp).
+BASELT_PARAM_LABELS = {
+    "-c": "--max-context",
+    "--temp": "--temperature",
+    "--top-p": "--top-p",
+    "--top-k": "--top-k",
+    "--min-p": "--min-p",
+    "--repeat-penalty": "--repetition-penalty",
+}
+
+# llama.cpp-only-Parameter: im Basalt-Modus ausgeblendet (Basalt kennt sie
+# nicht). benchmark_file_path und --host bleiben sichtbar (Benchmark-UI /
+# Basalt hat --host ebenfalls, wird aber ueber Custom-Commands gefuehrt).
+BASELT_HIDDEN_PARAMS = (
+    "-n", "-t", "-b", "-ngl", "--flash-attn",
+    "--slot-save-path", "--cache-type-k", "--cache-type-v", "-np",
+)
+
+# llama.cpp-Slider-Key -> (Basalt-Flag, ist_float). Wert wird nur gesendet,
+# wenn der Slider vom Default abweicht (gleiche Regel wie im llama.cpp-Zweig:
+# unangetastete Slider duerfen die Basalt-Defaults aus dem Modell-file
+# nicht ueberschreiben).
+BASELT_SAMPLING_MAP = {
+    "--temp": ("--temperature", True),
+    "--top-p": ("--top-p", True),
+    "--top-k": ("--top-k", False),
+    "--min-p": ("--min-p", True),
+    "--repeat-penalty": ("--repetition-penalty", True),
+}
+
+
 def is_basalt_model(window) -> bool:
     """True, wenn das aktuell gewaehlte Modell/Executable zu Basalt gehoert.
 
@@ -83,35 +127,116 @@ def _get_context_size(window):
         return None
 
 
-def update_engine_context_label(window) -> None:
-    """Label hinter "Context Size" an die aktive Engine anpassen.
+def _param_label_widget(window, param_key: str):
+    """Label-Widget einer Parameter-Zeile — ueber param_row_widgets (ui_builder)
+    oder Fallback aufs Slider-Dict (aeltere Referenz fuer -c)."""
+    row_widgets = getattr(window, "param_row_widgets", None)
+    if isinstance(row_widgets, dict):
+        widgets = row_widgets.get(param_key)
+        if isinstance(widgets, dict) and widgets.get("label") is not None:
+            return widgets["label"]
+    param_sliders = getattr(window, "param_sliders", None)
+    if isinstance(param_sliders, dict):
+        slider_data = param_sliders.get(param_key)
+        if isinstance(slider_data, dict):
+            return slider_data.get("label")
+    return None
 
-    llama.cpp bekommt den Slider-Wert als `-c`, Basalt als
-    `--max-context` — das Label zeigt den jeweils aktiven Flag-Namen.
-    Slider-Logik und PARAM_DEFINITIONS bleiben unveraendert (Key "-c");
-    aufgerufen bei Modell-Auswahl, exe-Wechsel und Config-/Prozess-Load.
+
+def update_engine_param_ui(window) -> None:
+    """Parameter-Panel an die aktive Engine anpassen.
+
+    1. Labels: Die Flag-Namen in Klammer folgen der Engine
+       (-c <-> --max-context, --temp <-> --temperature,
+       --repeat-penalty <-> --repetition-penalty, ...).
+    2. Sichtbarkeit: llama.cpp-only-Parameter (BASELT_HIDDEN_PARAMS) werden
+       im Basalt-Modus ausgeblendet — Basalt kennt sie nicht. -np und
+       --max-running werden NICHT ueber dieselbe Zeile abgebildet
+       (unterschiedliche Semantik, siehe BASALT-PLAN.md).
+
+    Aufgerufen bei Modell-Auswahl, exe-Wechsel, Config-/Prozess-Load und
+    Preset-Load. Toleriert Test-Fenster ohne vollstaendige UI: fehlende
+    Widgets werden uebersprungen.
     """
     try:
-        param_sliders = getattr(window, "param_sliders", None)
-        if not isinstance(param_sliders, dict):
-            return
-        c_data = param_sliders.get("-c")
-        if not isinstance(c_data, dict):
-            return
-        label = c_data.get("label")
-        if label is None:
-            return
-        config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get("-c", {})
-        label_key = config.get("label_key", "param_context_size")
-        try:
-            from i18n import I18nManager
-            label_text = I18nManager.get_instance().gettext(label_key)
-        except Exception:
-            label_text = label_key
-        flag = "--max-context" if is_basalt_model(window) else "-c"
-        label.setText(f"{label_text} ({flag})")
+        basalt = is_basalt_model(window)
+        row_widgets = getattr(window, "param_row_widgets", None)
+        if not isinstance(row_widgets, dict):
+            row_widgets = {}
+        # 1) Labels
+        for param_key, basalt_flag in BASELT_PARAM_LABELS.items():
+            label = _param_label_widget(window, param_key)
+            if label is None:
+                continue
+            config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get(param_key, {})
+            label_key = config.get("label_key", param_key)
+            try:
+                from i18n import I18nManager
+                label_text = I18nManager.get_instance().gettext(label_key)
+            except Exception:
+                label_text = label_key
+            flag = basalt_flag if basalt else param_key
+            try:
+                label.setText(f"{label_text} ({flag})")
+            except Exception:
+                pass
+        # 2) Sichtbarkeit llama.cpp-only-Parameter
+        visible = not basalt
+        for param_key in BASELT_HIDDEN_PARAMS:
+            widgets = row_widgets.get(param_key)
+            if not isinstance(widgets, dict):
+                continue
+            for widget in widgets.values():
+                if widget is not None:
+                    try:
+                        widget.setVisible(visible)
+                    except Exception:
+                        pass
     except Exception:
         pass
+
+
+def _basalt_sampling_args(window) -> list:
+    """Basalt-Sampling-Flags aus den Slidern — nur bei Abweichung vom Default.
+
+    Dieselben Slider-Quellen wie im llama.cpp-Zweig (--temp -> --temperature,
+    --repeat-penalty -> --repetition-penalty, --top-p/--top-k/--min-p unveraendert).
+    floats werden wie dort mit zwei Nachkommastellen formatiert, ints als
+    Ganzzahl. Unangetastete Slider senden nichts — Basalts Modell-file-Defaults
+    sollen nicht ueberschrieben werden, wenn der Nutzer sie nicht angefasst hat.
+    Fehlende Widgets/Definitionen werden uebersprungen (Test-Fakes).
+    """
+    args = []
+    param_sliders = getattr(window, "param_sliders", None)
+    if not isinstance(param_sliders, dict):
+        return args
+    definitions = getattr(window, "PARAM_DEFINITIONS", None) or {}
+    for param_key, (basalt_flag, is_float) in BASELT_SAMPLING_MAP.items():
+        config = definitions.get(param_key)
+        if not isinstance(config, dict):
+            continue
+        slider_data = param_sliders.get(param_key)
+        if not isinstance(slider_data, dict):
+            continue
+        try:
+            default = float(config.get("default", 0))
+            if is_float:
+                edit = slider_data.get("edit")
+                if edit is None:
+                    continue
+                value = float(edit.text())
+            else:
+                slider_widget = slider_data.get("slider")
+                if slider_widget is None:
+                    continue
+                value = float(slider_widget.value())
+            if abs(value - default) <= 0.01:
+                continue
+            args.append(basalt_flag)
+            args.append(f"{value:.2f}" if is_float else str(int(value)))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return args
 
 
 def _basalt_root(model_path: str = "", configured_binary: "str | None" = None):
@@ -201,10 +326,14 @@ def get_current_args(window) -> list:
         # noch `--model`. Basalt kennt keine der llama.cpp-Parameter unten
         # (-ngl, --cache-type-*, --mmproj, --slot-save-path, ...), daher
         # EARLY RETURN. Der Context-Size-Slider-Wert wird als
-        # --max-context angehaengt (llama.cpp-Aequivalent: -c). Uebrige
-        # Basalt-eigene Tuning-Flags (--port, --kv, --ple-io, --vision,
-        # --alias, ...) kommen aus dem Custom-Commands-Feld
-        # (angehaengt von get_full_args()).
+        # --max-context angehaengt (llama.cpp-Aequivalent: -c). Die
+        # Sampling-Slider (--temp, --top-p, --top-k, --min-p,
+        # --repeat-penalty) werden ueber BASELT_SAMPLING_MAP als Basalt-Flags
+        # (--temperature, --repetition-penalty, ...) gesendet — nur bei
+        # Abweichung vom Default. Uebrige Basalt-eigene Tuning-Flags
+        # (--port, --kv, --ple-io, --vision, --alias, --max-running, ...)
+        # kommen aus dem Custom-Commands-Feld (angehaengt von
+        # get_full_args()).
         info = resolve_basalt(window)
         args = [info["binary"], "serve"]
         if window.selected_model:
@@ -214,6 +343,7 @@ def get_current_args(window) -> list:
         ctx_value = _get_context_size(window)
         if ctx_value is not None:
             args.extend(["--max-context", str(ctx_value)])
+        args.extend(_basalt_sampling_args(window))
         return args
 
     # llama.cpp-Engine: Binary + `-m <modell>` (bisheriges Verhalten).
@@ -413,15 +543,25 @@ def _parse_custom_commands_text(text):
     return args
 
 
-def _dedupe_custom_max_context(base_args: list, custom_args: list) -> list:
-    """--max-context aus den Custom-Args entfernen, wenn der Slider ihn liefert.
+# Flags, die der Basalt-Base-Command aus Slidern liefert und die daher im
+# Custom-Commands-Feld dedupliziert werden (Slider-Wert gewinnt).
+BASELT_MANAGED_FLAGS = {"--max-context"} | {
+    flag for flag, _is_float in BASELT_SAMPLING_MAP.values()
+}
 
-    Der Context-Size-Slider haengt bei Basalt --max-context an; ein
-    gleichnamiger Eintrag im Custom-Commands-Feld wuerde den Wert
-    doppeln (oder per Reihenfolge ueberschreiben). Der Slider-Wert
-    gewinnt — der Custom-Eintrag kann weg.
+
+def _dedupe_custom_managed(base_args: list, custom_args: list, managed_flags) -> list:
+    """Einträge fuer `managed_flags` entfernen, wenn base_args sie bereits liefert.
+
+    Slider-gelieferte Flags (Basalt: --max-context + Sampling-Flags) duerfen
+    im Custom-Commands-Feld nicht doppelt auftauchen — der Slider-Wert
+    gewinnt. Dedupliziert wird nur, wenn base_args das Flag tatsaechlich
+    liefert (bei Abweichung vom Default), damit benutzerdefinierte Einträge
+    fuer ungelieferte Flags unangetastet bleiben. Beide Formen werden
+    behandelt: `--flag value` (Wert-Element geht mit weg) und `--flag=value`.
     """
-    if "--max-context" not in base_args or not custom_args:
+    provided = {tok for tok in base_args if tok in managed_flags}
+    if not provided or not custom_args:
         return custom_args
     result = []
     skip_value = False
@@ -429,10 +569,10 @@ def _dedupe_custom_max_context(base_args: list, custom_args: list) -> list:
         if skip_value:
             skip_value = False
             continue
-        if tok == "--max-context":
+        if tok in provided:
             skip_value = True  # Wert-Element gleich mit ueberspringen
             continue
-        if tok.startswith("--max-context="):
+        if any(tok.startswith(f + "=") for f in provided):
             continue  # Ein-Token-Form ohne separates Wert-Element
         result.append(tok)
     return result
@@ -458,7 +598,13 @@ def get_full_args(window) -> list:
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
         custom_text = window.custom_cmd_edit.toPlainText()
         custom_args = _parse_custom_commands_text(custom_text)
-        custom_args = _dedupe_custom_max_context(args, custom_args)
+        # Slider-gelieferte Flags deduplizieren (Basalt: --max-context +
+        # Sampling-Flags; Slider-Wert gewinnt). Bewusst NUR im Basalt-Modus:
+        # --top-p/--top-k/--min-p haben in beiden Engines denselben Namen,
+        # und im llama.cpp-Modus sollen benutzerdefinierte Einträge
+        # unangetastet durchlaufen (BASALT-PLAN.md, Item 8c).
+        if is_basalt_model(window):
+            custom_args = _dedupe_custom_managed(args, custom_args, BASELT_MANAGED_FLAGS)
         args.extend(custom_args)
 
     return args

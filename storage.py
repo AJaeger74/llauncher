@@ -459,3 +459,13 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
 
     # Flag zurücksetzen – on_model_selected() darf ab jetzt wieder normal arbeiten
     window.loading_preset = False
+
+    # Safety-Net: Parameter-Panel an die Preset-Engine anpassen. Falls
+    # on_model_selected_from_index() schon gefeuert hat (Modell im
+    # Dropdown), ist der Call idempotent; ohne Treffer im Dropdown bleibt
+    # er sonst ungetriggert (z.B. Basalt-Modell nicht in der GGUF-Liste).
+    try:
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(window)
+    except Exception:
+        pass

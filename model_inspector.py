@@ -226,10 +226,11 @@ def on_model_selected(window, model_name: str) -> None:
     window.selected_model = str(model_path)
 
     # Label hinter "Context Size" an die Engine anpassen:
-    # llama.cpp -> (-c), Basalt -> (--max-context)
+    # llama.cpp -> (-c), Basalt -> (--max-context); plus Sichtbarkeit
+    # der llama.cpp-only-Parameter (command_builder.update_engine_param_ui)
     try:
-        from command_builder import update_engine_context_label
-        update_engine_context_label(window)
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(window)
     except Exception:
         pass
 

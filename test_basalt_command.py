@@ -279,19 +279,177 @@ def test_basalt_custom_max_context_deduped():
 def test_context_label_switches_with_engine():
     """Label hinter 'Context Size': (-c) fuer llama.cpp, (--max-context)
     fuer Basalt — umschaltbar in beide Richtungen."""
-    from command_builder import update_engine_context_label
+    from command_builder import update_engine_param_ui
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
     label = FakeLabel("Context Size (-c)")
     window = make_window(tmp, model)
     window.param_sliders["-c"] = {"label": label, "slider": FakeSlider(4096), "edit": FakeLine("4096")}
-    update_engine_context_label(window)
+    update_engine_param_ui(window)
     assert label.text().endswith("(--max-context)"), f"got {label.text()!r}"
     # Zurueck zu llama.cpp
     window.selected_model = str(tmp / "x.gguf")
-    update_engine_context_label(window)
+    update_engine_param_ui(window)
     assert label.text().endswith("(-c)"), f"got {label.text()!r}"
+
+
+def test_sampling_labels_switch_with_engine():
+    """Sampling-Labels zeigen die aktiven Flag-Namen: (--temp) <-> (--temperature),
+    (--repeat-penalty) <-> (--repetition-penalty); gleichnamige Flags bleiben."""
+    from command_builder import update_engine_param_ui
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model)
+    labels = {
+        "--temp": FakeLabel("Temperature (--temp)"),
+        "--top-p": FakeLabel("Top P (--top-p)"),
+        "--top-k": FakeLabel("Top K (--top-k)"),
+        "--min-p": FakeLabel("Min P (--min-p)"),
+        "--repeat-penalty": FakeLabel("Repeat Penalty (--repeat-penalty)"),
+    }
+    window.param_row_widgets = {k: {"label": v, "field": FakeLine()} for k, v in labels.items()}
+    # Basalt-Modus
+    update_engine_param_ui(window)
+    assert labels["--temp"].text().endswith("(--temperature)"), labels["--temp"].text()
+    assert labels["--repeat-penalty"].text().endswith("(--repetition-penalty)"), labels["--repeat-penalty"].text()
+    assert labels["--top-p"].text().endswith("(--top-p)"), labels["--top-p"].text()
+    # llama.cpp-Modus
+    window.selected_model = str(tmp / "x.gguf")
+    update_engine_param_ui(window)
+    assert labels["--temp"].text().endswith("(--temp)"), labels["--temp"].text()
+    assert labels["--repeat-penalty"].text().endswith("(--repeat-penalty)"), labels["--repeat-penalty"].text()
+
+
+class FakeVisibilityWidget:
+    def __init__(self):
+        self._visible = True
+
+    def setVisible(self, visible):
+        self._visible = bool(visible)
+
+    def isVisible(self):
+        return self._visible
+
+
+def test_llama_only_params_hidden_in_basalt_mode():
+    """llama.cpp-only-Parameter (-n, -t, -b, -ngl, --flash-attn,
+    --slot-save-path, cache-type-k/v, -np) werden im Basalt-Modus ausgeblendet
+    und im llama.cpp-Modus wieder eingeblendet. -np darf NICHT als
+    --max-running-Ding durchgehen — er ist einfach weg."""
+    from command_builder import update_engine_param_ui, BASELT_HIDDEN_PARAMS
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_window(tmp, model)
+    widgets = {}
+    for key in BASELT_HIDDEN_PARAMS:
+        label_w = FakeVisibilityWidget()
+        field_w = FakeVisibilityWidget()
+        widgets[key] = {"label": label_w, "field": field_w}
+    # Ein nicht versteckter Parameter als Kontrollgruppe
+    control = {"label": FakeVisibilityWidget(), "field": FakeVisibilityWidget()}
+    widgets["--top-p"] = control
+    window.param_row_widgets = widgets
+    # Basalt-Modus: alles ausgeblendet, Kontrollgruppe sichtbar
+    update_engine_param_ui(window)
+    for key in BASELT_HIDDEN_PARAMS:
+        assert not widgets[key]["label"].isVisible(), f"{key} label visible in Basalt mode"
+        assert not widgets[key]["field"].isVisible(), f"{key} field visible in Basalt mode"
+    assert control["label"].isVisible() and control["field"].isVisible()
+    # llama.cpp-Modus: alles sichtbar
+    window.selected_model = str(tmp / "x.gguf")
+    update_engine_param_ui(window)
+    for key in BASELT_HIDDEN_PARAMS:
+        assert widgets[key]["label"].isVisible(), f"{key} label hidden in llama mode"
+        assert widgets[key]["field"].isVisible(), f"{key} field hidden in llama mode"
+
+
+def make_sampling_window(tmp: Path, model, values: dict):
+    """Window mit PARAM_DEFINITIONS-Defaults aus params.py und Setz-Werten fuer
+    die Sampling-Slider. values: {key: (widget_wert, ...)} — Float-Slider als
+    Edit-Text, Integer-Slider (--top-k) als Slider-Wert."""
+    from params import PARAM_DEFINITIONS_BASE
+    definitions = {k: dict(v) for k, v in PARAM_DEFINITIONS_BASE.items()}
+    param_sliders = {}
+    for key, value in values.items():
+        cfg = definitions.get(key, {})
+        if cfg.get("type") == "float_slider":
+            param_sliders[key] = {"slider": None, "edit": FakeLine(f"{value:.2f}")}
+        else:
+            param_sliders[key] = {"slider": FakeSlider(int(value)), "edit": FakeLine(str(int(value)))}
+    window = make_window(tmp, model)
+    window.PARAM_DEFINITIONS = definitions
+    window.param_sliders.update(param_sliders)
+    return window
+
+
+def test_basalt_sampling_flags_sent_on_deviation():
+    """Abweichende Sampling-Slider werden als Basalt-Flags gesendet
+    (--temperature, --repetition-penalty, ...); llama.cpp-Flag-Namen
+    (--temp, --repeat-penalty) duerfen nicht durchsickern."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    window = make_sampling_window(tmp, model, {
+        "--temp": 1.10,
+        "--top-p": 0.80,
+        "--top-k": 64,
+        "--min-p": 0.10,
+        "--repeat-penalty": 1.30,
+    })
+    args = get_current_args(window)
+    assert "--temperature" in args and args[args.index("--temperature") + 1] == "1.10", f"got {args}"
+    assert "--top-p" in args and args[args.index("--top-p") + 1] == "0.80", f"got {args}"
+    assert "--top-k" in args and args[args.index("--top-k") + 1] == "64", f"got {args}"
+    assert "--min-p" in args and args[args.index("--min-p") + 1] == "0.10", f"got {args}"
+    assert "--repetition-penalty" in args and args[args.index("--repetition-penalty") + 1] == "1.30", f"got {args}"
+    # llama.cpp-Namen duerfen nicht im Basalt-Command landen
+    for llama_flag in ("--temp", "--repeat-penalty", "-c", "-np", "-ngl"):
+        assert llama_flag not in args, f"{llama_flag} leaked into Basalt command: {args}"
+
+
+def test_basalt_sampling_defaults_not_sent():
+    """Unangetastete Slider (Wert == Default aus params.py) senden KEINE Flags —
+    Basalts Modell-file-Defaults bleiben wirksam."""
+    from params import PARAM_DEFINITIONS_BASE
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    defaults = {k: PARAM_DEFINITIONS_BASE[k]["default"] for k in
+                ("--temp", "--top-p", "--top-k", "--min-p", "--repeat-penalty")}
+    window = make_sampling_window(tmp, model, defaults)
+    args = get_current_args(window)
+    for flag in ("--temperature", "--top-p", "--top-k", "--min-p", "--repetition-penalty"):
+        assert flag not in args, f"{flag} sent although slider at default: {args}"
+
+
+def test_basalt_sampling_deduped_against_custom_field():
+    """Ein --temperature-Eintrag im Custom-Commands-Feld wird verworfen, wenn
+    der Slider ihn liefert (Slider-Wert gewinnt); --max-running bleibt
+    Custom-Feld-Sache (nicht slider-gesteuert)."""
+    tmp = Path(tempfile.mkdtemp())
+    root = make_install_root(tmp)
+    model = str(root / "models" / "Test-Model.basalt")
+    custom = "--temperature 0.50\n--max-running 4\n--port 8080"
+    window = make_sampling_window(tmp, model, {"--temp": 1.10})
+    window.custom_cmd_edit = FakeEdit(custom)
+    args = get_full_args(window)
+    assert args.count("--temperature") == 1, f"got {args}"
+    assert args[args.index("--temperature") + 1] == "1.10", f"slider value must win: {args}"
+    assert "--max-running" in args and args[args.index("--max-running") + 1] == "4", f"got {args}"
+    assert "--port" in args, f"got {args}"
+
+
+def test_llama_mode_custom_flags_untouched():
+    """Im llama.cpp-Modus darf die Dedupe benutzerdefinierte Einträge nicht
+    anfassen (BASELT_MANAGED_FLAGS sind dort nie in base_args)."""
+    from command_builder import _dedupe_custom_managed, BASELT_MANAGED_FLAGS
+    base = ["/usr/bin/llama-server", "-m", "x.gguf", "--temp", "0.80"]
+    custom = ["--temperature", "0.50", "--max-context", "999"]
+    result = _dedupe_custom_managed(base, custom, BASELT_MANAGED_FLAGS)
+    assert result == custom, f"llama-mode dedupe must be a no-op: {result}"
 
 
 def main():

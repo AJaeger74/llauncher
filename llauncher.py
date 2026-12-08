@@ -537,9 +537,9 @@ class llauncher(QMainWindow):
         # Flag zurücksetzen – jetzt darf on_model_selected() wieder normal arbeiten
         self.loading_running_args = False
         
-        # Label hinter "Context Size" an das geladene Modell anpassen
-        from command_builder import update_engine_context_label
-        update_engine_context_label(self)
+        # Parameter-Panel an das geladene Modell anpassen (Labels + Sichtbarkeit)
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(self)
 
     def _show_external_args_dialog(self, external_args, model_path=None):
         """Zeigt einen Dialog mit externen Parametern (nicht in APP verwaltet)."""
@@ -691,9 +691,9 @@ class llauncher(QMainWindow):
         # Cache-Type Optionen immer aktualisieren
         self.update_cache_type_options(str(exe_full_path))
         
-        # Label hinter "Context Size" an die Engine anpassen
-        from command_builder import update_engine_context_label
-        update_engine_context_label(self)
+        # Parameter-Panel an die Engine anpassen (Labels + Sichtbarkeit)
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(self)
     
     def update_cache_type_options(self, binary_path: str, preset_values: dict = None):
         """
@@ -2511,11 +2511,11 @@ class llauncher(QMainWindow):
             if basalt_path:
                 self.basalt_path = basalt_path
         
-        # Label hinter "Context Size" an das gespeicherte Modell anpassen
-        # (selected_model wurde oben direkt gesetzt — on_model_selected()
-        # feuert beim Config-Load nicht)
-        from command_builder import update_engine_context_label
-        update_engine_context_label(self)
+        # Parameter-Panel an das gespeicherte Modell anpassen (Labels +
+        # Sichtbarkeit; selected_model wurde oben direkt gesetzt —
+        # on_model_selected() feuert beim Config-Load nicht)
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(self)
 
     def apply_presets(self):
         presets = load_presets()
