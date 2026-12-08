@@ -139,6 +139,13 @@ class DetachSurvivesTests(unittest.TestCase):
                     # --- the GUI close: exactly what save_window_state does ---
                     runner.force_exit()
 
+                    # detach must be marked intentional, so the GUI's
+                    # on_process_finished guard skips the crash dialog
+                    # (otherwise: -2 → dialog → auto-restart → port still
+                    # held by the detached server → exit-2 loop)
+                    self.assertTrue(runner.stop_requested,
+                                    'force_exit() must set stop_requested')
+
                     # the child must survive the detach ...
                     self.assertTrue(psutil.pid_exists(pid), 'child died on force_exit()')
                     # ... and keep logging: its stdout is the file, not our pipe

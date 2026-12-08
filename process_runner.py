@@ -176,7 +176,13 @@ class ProcessRunner(QThread):
         The child's stdout/stderr point at ~/.llauncher/server.log (its own
         fd), not at a GUI-owned pipe: there is nothing to break, the child
         keeps logging after we let go. Just wake the tail loop and drop the
-        reference so run() finishes without an error code."""
+        reference so run() finishes without an error code.
+
+        stop_requested marks the -2 finish as intentional: the GUI's
+        on_process_finished guard then skips the crash dialog + auto-restart
+        (which would loop forever — the detached server still holds the port,
+        so every restart attempt dies with a bind error)."""
+        self.stop_requested = True
         self._detach_event.set()
         if self._process and self._process.poll() is None:
             # Clear reference so run() loop sees None immediately
