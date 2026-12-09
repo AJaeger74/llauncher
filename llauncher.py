@@ -1696,14 +1696,27 @@ class llauncher(QMainWindow):
         if display_metrics.get('prompt_eval_time'):
             pe_t = display_metrics['prompt_eval_time'] * 1000  # Convert to ms
             pe_tokens = display_metrics.get('prefill_tokens', 0)
-            # Calculate ms/token and TPS from available data
-            if display_metrics.get('prompt_eval_time') and pe_tokens > 0:
-                pe_per_token_ms = (pe_t / pe_tokens)
-                pe_tps = (pe_tokens / display_metrics['prompt_eval_time'])
+            # Basalt: prompt_ms deckt nur die NEU gelesenen Tokens ab (der
+            # gecachte Prefix ist gratis). Die TPS werden deshalb aus prompt_n
+            # (Neu-Tokens) berechnet, nicht aus der Gesamtzahl — sonst bläht ein
+            # Cache-Hit die Rate ins Millionental. llama.cpp liefert prompt_n
+            # nicht -> Fallback auf die Gesamtzahl (unchanged behavior).
+            pe_new = json_metrics.get('prefill_tokens_new')
+            pe_cached = json_metrics.get('cache_tokens') or 0
+            pe_read = pe_new if (pe_new is not None and pe_tokens and pe_new <= pe_tokens) else pe_tokens
+            if pe_read > 0:
+                pe_per_token_ms = (pe_t / pe_read)
+                pe_tps = (pe_read / display_metrics['prompt_eval_time'])
             else:
-                pe_per_token_ms = (pe_t / pe_tokens if pe_tokens > 0 else 0) * 1000
-                pe_tps = (pe_tokens / pe_t if pe_t > 0 else 0)
-            details_lines.append(f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens ({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS)")
+                pe_per_token_ms = 0
+                pe_tps = 0
+            if pe_cached and pe_read < pe_tokens:
+                details_lines.append(
+                    f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens "
+                    f"({pe_read} read, {pe_cached} cached) "
+                    f"({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS on new tokens)")
+            else:
+                details_lines.append(f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens ({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS)")
         
         # Generation time
         if display_metrics.get('eval_time'):

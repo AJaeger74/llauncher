@@ -438,6 +438,12 @@ class HTTPBenchmarkRunner(QThread):
                 self._metrics["prefill_tokens"] = prefill_tokens if prefill_tokens else None
                 self._metrics["eval_time"] = eval_ms / 1000 if eval_ms > 0 else None  # Store as seconds or None
                 self._metrics["prompt_eval_time"] = prompt_eval_ms / 1000 if prompt_eval_ms > 0 else None
+                # Basalt timings: new vs cached prompt tokens (prefill rate must
+                # use prompt_n — prompt_ms covers only the newly read tokens)
+                if timings.get('prompt_n') is not None:
+                    self._metrics["prefill_tokens_new"] = int(timings['prompt_n'])
+                if timings.get('cache_n') is not None:
+                    self._metrics["cache_tokens"] = int(timings['cache_n'])
                 
                 # Ensure total_tokens is properly converted to int for display
                 total_tokens_int = int(total_tokens) if total_tokens else 0
