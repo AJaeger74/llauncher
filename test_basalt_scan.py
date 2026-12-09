@@ -379,5 +379,103 @@ class WorkerDispatchTests(unittest.TestCase):
             self.assertIsNone(getattr(w.results[0], "basalt_facts", None))
 
 
+class ScanDialogTests(unittest.TestCase):
+    """Verdict-Dialog mit .basalt-Result: Sanitize weg, Full-Verify da."""
+
+    def setUp(self):
+        from PyQt6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from i18n import I18nManager
+        I18nManager.get_instance().load_language('de')
+
+    def _basalt_result(self, verdict="CLEAN", **extra_facts):
+        from gguf_radar import FileScanResult
+        res = FileScanResult(target="/x/test.basalt", source_type="basalt-local")
+        res.verdict = verdict
+        res.basalt_facts = {
+            "version": 2, "sections": 20, "file_bytes": 34384266513,
+            "quick_hash_checked": 8, "quick_hash_mismatch": 0,
+            **extra_facts,
+        }
+        return res
+
+    def test_basalt_dialog_hides_sanitize_shows_full_verify(self):
+        from gguf_scan_dialog import GgufScanResultDialog
+        d = GgufScanResultDialog(None, [self._basalt_result()])
+        self.addCleanup(d.close)
+        self.assertTrue(d.sanitize_btn.isHidden())
+        self.assertFalse(d.full_verify_btn.isHidden())
+
+    def test_gguf_dialog_unchanged_buttons(self):
+        from gguf_radar import FileScanResult
+        from gguf_scan_dialog import GgufScanResultDialog
+        res = FileScanResult(target="/x/m.gguf", source_type="local")
+        res.verdict = "SUSPICIOUS"
+        d = GgufScanResultDialog(None, [res])
+        self.addCleanup(d.close)
+        # Einzelne verdächtige GGUF: Sanitize sichtbar, Full-Verify weg
+        self.assertFalse(d.sanitize_btn.isHidden())
+        self.assertTrue(d.full_verify_btn.isHidden())
+
+    def test_format_scan_details_basalt(self):
+        from gguf_scan_dialog import format_scan_details
+        res = self._basalt_result(
+            chat_protocol="qwen4", model_name="Qwen4-35B-A3B",
+            sources_count=33, license="Apache License 2.0")
+        details = format_scan_details(res)
+        self.assertIn("BASALTMF v2", details)
+        self.assertIn("20 Sections", details)
+        self.assertIn("qwen4", details)
+        self.assertIn("Apache License 2.0", details)
+        self.assertIn("33 Quelldateien", details)
+
+    def test_format_scan_details_quick_mismatch_note(self):
+        from gguf_scan_dialog import format_scan_details
+        res = self._basalt_result(verdict="MALICIOUS", quick_hash_mismatch=2)
+        details = format_scan_details(res)
+        self.assertIn("2 Mismatches", details)
+        # Hinweis, dass CDR-Reinigung bei .basalt nicht greift
+        self.assertIn("CDR-Reinigung ist GGUF-only", details)
+
+    def test_format_scan_details_full_hash(self):
+        from gguf_scan_dialog import format_scan_details
+        res = self._basalt_result()
+        res.basalt_facts["full_hash"] = {"total": 20, "verified": 20,
+                                         "mismatched": []}
+        details = format_scan_details(res)
+        self.assertIn("20/20", details)
+
+    def test_full_verify_button_runs_and_updates(self):
+        # ECHTER Pfad: Fixture-Pack scannen, Dialog oeffnen, Full-Verify
+        # ausloesen — Result muss sich in-place aktualisieren.
+        import tempfile
+        from gguf_scan_dialog import GgufScanResultDialog
+        from basalt_scan import scan_basalt_file
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json(),
+                                       "notes.txt": b"hello" * 100})
+            res = scan_basalt_file(str(p))
+            d = GgufScanResultDialog(None, [res])
+            self.addCleanup(d.close)
+            # Worker-Lauf ohne Event-Loop: Signal ERST verbinden, dann
+            # run() synchron ausfuehren (Direct-Connection im selben Thread)
+            from gguf_scan_dialog import _BasaltFullVerifyWorker
+            w = _BasaltFullVerifyWorker(str(p))
+            captured = []
+            w.finished_signal.connect(captured.append)
+            w.run()
+            self.assertEqual(len(captured), 1)
+            d._on_full_verify_done(_NullProg(), w, captured[0])
+            self.assertEqual(res.verdict, "CLEAN")
+            self.assertIn("full_hash", res.basalt_facts)
+            self.assertTrue(d.full_verify_btn.isHidden())
+
+
+class _NullProg:
+    """QProgressDialog-Ersatz fuer den Test (close() ohne Qt)."""
+    def close(self):
+        pass
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -338,6 +338,19 @@
   "msg_sanitize_done": "Clean copy written:\n{path}\n\nReclaimed: {reclaimed}",
   "msg_sanitize_failed": "Sanitization failed:\n{error}",
   "msg_scan_unavailable": "GGUF Radar not available (missing dependencies?): {error}",
+  "scan_basalt_header": "BASALTMF v{version} — {sections} sections, {size}",
+  "scan_basalt_hash_quick": "Hash check (quick, sections ≤ 32 MiB): {checked} checked{note}",
+  "scan_basalt_hash_quick_mismatch_note": " — {mismatch} mismatches!",
+  "scan_basalt_hash_full_ok": "Hash check (full): {verified}/{total} sections OK",
+  "scan_basalt_hash_mismatch": "Hash check (full): {mismatch} mismatches: {names}",
+  "scan_basalt_protocol": "Chat protocol: {protocol} (no inline template)",
+  "scan_basalt_sources": "{count} source files",
+  "scan_basalt_provenance": "Provenance: {detail}",
+  "scan_basalt_no_sanitize": "CDR sanitization is GGUF-only — if suspicious: re-download from source or convert from the source GGUF.",
+  "btn_full_verify": "Full integrity check",
+  "tooltip_full_verify": "Verify SHA-256 of all sections (reads the whole file — takes seconds on large packs).",
+  "msg_full_verify_running": "Verifying section hashes…",
+  "msg_full_verify_failed": "Full verification failed: {error}",
   "lbl_scan_on_download": "Automatically scan newly downloaded models (GGUF Radar)",
-  "tooltip_scan_on_download": "Scans every newly downloaded GGUF file for hidden payloads and poisoned chat templates before it is launched for the first time (gguf-radar)."
+  "tooltip_scan_on_download": "Scans every newly downloaded GGUF or Basalt file for hidden payloads, intact section hashes, and poisoned chat templates before it is launched for the first time (gguf-radar / basalt_scan)."
 }

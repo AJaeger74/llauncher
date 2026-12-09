@@ -337,6 +337,19 @@
   "msg_sanitize_done": "Bereinigte Kopie geschrieben:\n{path}\n\nZurückgewonnen: {reclaimed}",
   "msg_sanitize_failed": "Bereinigung fehlgeschlagen:\n{error}",
   "msg_scan_unavailable": "GGUF Radar nicht verfügbar (Dependencies fehlen?): {error}",
+  "scan_basalt_header": "BASALTMF v{version} — {sections} Sections, {size}",
+  "scan_basalt_hash_quick": "Hash-Check (Quick, Sections ≤ 32 MiB): {checked} geprüft{note}",
+  "scan_basalt_hash_quick_mismatch_note": " — {mismatch} Mismatches!",
+  "scan_basalt_hash_full_ok": "Hash-Check (vollständig): {verified}/{total} Sections OK",
+  "scan_basalt_hash_mismatch": "Hash-Check (vollständig): {mismatch} Mismatches: {names}",
+  "scan_basalt_protocol": "Chat-Protokoll: {protocol} (kein Inline-Template)",
+  "scan_basalt_sources": "{count} Quelldateien",
+  "scan_basalt_provenance": "Provenance: {detail}",
+  "scan_basalt_no_sanitize": "CDR-Reinigung ist GGUF-only — bei Verdacht: von der Quelle neu laden oder aus dem Quell-GGUF konvertieren.",
+  "btn_full_verify": "Volle Integritätsprüfung",
+  "tooltip_full_verify": "SHA-256 aller Sections prüfen (liest die komplette Datei — bei großen Packs mehrere Sekunden).",
+  "msg_full_verify_running": "Prüfe Section-Hashes…",
+  "msg_full_verify_failed": "Volle Prüfung fehlgeschlagen: {error}",
   "lbl_scan_on_download": "Neu heruntergeladene Modelle automatisch scannen (GGUF Radar)",
-  "tooltip_scan_on_download": "Scannt jede neu heruntergeladene GGUF-Datei auf versteckte Payloads und vergiftete Chat-Templates, bevor sie zum ersten Mal gestartet wird (gguf-radar)."
+  "tooltip_scan_on_download": "Scannt jede neu heruntergeladene GGUF- oder Basalt-Datei auf versteckte Payloads, intakte Section-Hashes und vergiftete Chat-Templates, bevor sie zum ersten Mal gestartet wird (gguf-radar / basalt_scan)."
 }
