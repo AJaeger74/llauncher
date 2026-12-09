@@ -15,6 +15,9 @@ Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
 - Target directory preview before download starts
 - `.basalt` packs download flat into the Basalt model directory
   (`basalt_model_directory` in `config.json`; asked on first use)
+- On success, a confirmation dialog shows duration, average speed, and
+  size (single and batch); the download dialog closes afterwards (or
+  after the GGUF radar scan result, if a scan was started)
 
 ◆ **Fork Manager**
 Clone, build, and switch between different llama.cpp forks without leaving the GUI:

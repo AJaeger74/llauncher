@@ -253,6 +253,7 @@
   "msg_download_error": "Download-Fehler: {error}",
   "msg_download_empty": "Verbindung zum Server konnte nicht hergestellt werden.",
   "msg_download_incomplete": "Download unvollständig ({current}/{total} Byte). Erneut versuchen...",
+  "msg_download_stats": "Dauer: {duration}  |  Ø-Geschwindigkeit: {speed} MB/s  |  Größe: {size}",
   "msg_no_files_found": "Keine Dateien gefunden.",
   "msg_no_model_files": "Keine .gguf-.basalt-Dateien gefunden — das Repository enthält {count} Datei(en), aber keine Modell-Dateien (vermutlich eine PyTorch-Release).",
   "msg_repo_loading_failed": "Repository-Dateien konnten nicht geladen werden: {error}",

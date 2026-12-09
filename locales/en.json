@@ -254,6 +254,7 @@
   "msg_download_error": "Download error: {error}",
   "msg_download_empty": "Could not connect to server.",
   "msg_download_incomplete": "Download incomplete ({current}/{total} bytes). Retrying...",
+  "msg_download_stats": "Duration: {duration}  |  Average speed: {speed} MB/s  |  Size: {size}",
   "msg_no_files_found": "No files found.",
   "msg_no_model_files": "No .gguf/.basalt files found — the repo contains {count} file(s), but no model files (likely a PyTorch release).",
   "msg_repo_loading_failed": "Failed to load repo files: {error}",

@@ -209,6 +209,21 @@ class _HomePatchMixin:
         return json.loads((self.home / '.llauncher' / 'config.json').read_text())
 
 
+class _FakeWorker:
+    """Minimaler Download-Worker-Ersatz für Finish-Handler-Tests.
+
+    isRunning() muss existieren: closeEvent → _begin_shutdown befragt
+    worker/batch_worker/scan_worker — ohne die Methode segfault der
+    Test-Cleanup (dlg.close).
+    """
+
+    def __init__(self, stats=None):
+        self.last_stats = stats
+
+    def isRunning(self):
+        return False
+
+
 class BasaltModelDirTests(_HomePatchMixin, unittest.TestCase):
     def test_configured_directory_returned(self):
         self._write_config(basalt_model_directory=str(self.home / 'models'))
@@ -388,6 +403,80 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
                 patch.object(self.dlg, '_spawn_download_worker') as spawn:
             self.dlg._start_download()
         spawn.assert_not_called()
+
+    # --- Download-Bestaetigung mit Statistik ---
+
+    def test_format_duration(self):
+        from hf_download_dialog import _format_duration
+        self.assertEqual(_format_duration(12.34), '12.3 s')
+        self.assertEqual(_format_duration(59.9), '59.9 s')
+        self.assertEqual(_format_duration(125), '2 min 5 s')
+        self.assertEqual(_format_duration(3700), '1 h 1 min')
+        self.assertEqual(_format_duration(-5), '0.0 s')
+
+    def test_stats_line(self):
+        stats = {
+            'duration': 125.0,
+            'bytes': 50 * 1024 * 1024,
+            'total_bytes': 1024 * 1024 * 1024,
+            'speed_mbs': 42.56,
+        }
+        line = self.dlg._stats_line(stats)
+        self.assertIn('2 min 5 s', line)
+        self.assertIn('42.6', line)
+        self.assertIn('1.00 GiB', line)
+        self.assertEqual(self.dlg._stats_line(None), '')
+
+    def test_download_finished_shows_stats_and_closes(self):
+        import hf_download_dialog as hfd
+        stats = {
+            'duration': 65.0,
+            'bytes': 10 * 1024 * 1024,
+            'total_bytes': 10 * 1024 * 1024,
+            'speed_mbs': 0.16,
+        }
+        self.dlg.worker = _FakeWorker(stats)
+        captured = []
+        with patch.object(hfd.QMessageBox, 'information',
+                          side_effect=lambda *a: captured.append(a)), \
+                patch.object(self.dlg, 'reject') as reject:
+            self.dlg._on_download_finished(True, 'Download abgeschlossen: x.basalt')
+        self.assertEqual(len(captured), 1)
+        text = captured[0][2]
+        self.assertIn('1 min 5 s', text)
+        self.assertIn('MB/s', text)
+        # Kein GGUF-Scan moeglich (.basalt/.gguf-Filter) → Dialog schliesst
+        reject.assert_called_once()
+
+    def test_batch_finished_shows_stats_and_closes(self):
+        import hf_download_dialog as hfd
+        stats = {
+            'duration': 300.0,
+            'bytes': 100 * 1024 * 1024,
+            'total_bytes': 100 * 1024 * 1024,
+            'speed_mbs': 0.34,
+            'count': 2,
+        }
+        self.dlg.batch_worker = _FakeWorker(stats)
+        self.dlg._last_batch_files = []  # keine .gguf → kein Scan
+        captured = []
+        with patch.object(hfd.QMessageBox, 'information',
+                          side_effect=lambda *a: captured.append(a)), \
+                patch.object(self.dlg, 'reject') as reject:
+            self.dlg._on_batch_finished(True, 'Batch fertig')
+        self.assertEqual(len(captured), 1)
+        self.assertIn('5 min 0 s', captured[0][2])
+        reject.assert_called_once()
+
+    def test_download_finished_without_stats_keeps_message(self):
+        import hf_download_dialog as hfd
+        self.dlg.worker = _FakeWorker(None)
+        captured = []
+        with patch.object(hfd.QMessageBox, 'information',
+                          side_effect=lambda *a: captured.append(a)), \
+                patch.object(self.dlg, 'reject'):
+            self.dlg._on_download_finished(True, 'Download abgeschlossen: x')
+        self.assertEqual(captured[0][2], 'Download abgeschlossen: x')
 
 
 class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):

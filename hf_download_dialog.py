@@ -126,6 +126,18 @@ def human_size(nbytes: int) -> str:
     val = nbytes / (1024 ** exp)
     return f"{val:.2f} {units[exp]}"
 
+
+def _format_duration(seconds: float) -> str:
+    """Dauer kompakt formatieren: '12.3 s', '5 min 7 s', '1 h 5 min'."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, secs = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes} min {secs} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min"
+
 # Vision-encoder architectures that mark a GGUF file as a multimodal
 # projector (mmproj). HF repos name projector files after the encoder
 # (clip-vit-l-336px.gguf, siglip-so400m.gguf, llava-clip-vit.gguf), so
@@ -262,6 +274,9 @@ class HfDownloadWorker(QThread):
         self._signal_emitted = False
         self.result_ok: bool | None = None  # Set in run(); pollable without signals
         self.result_msg = ""
+        # Statistik des letzten erfolgreichen Downloads (Dauer, Session-Bytes,
+        # Gesamtgröße, Ø-Tempo in MB/s) — liest der Dialog nach finished_signal.
+        self.last_stats: dict | None = None
 
     def cancel(self) -> None:
         """Signal the worker to stop as soon as possible.
@@ -336,6 +351,10 @@ class HfDownloadWorker(QThread):
 
         max_retries = 5
         attempt = 0
+        # Dauer/Menge über alle (Retry-)Versuche hinweg — Basis für die
+        # Statistik im Bestätigungsdialog.
+        session_start = time.monotonic()
+        session_bytes = 0
 
         while True:
             # Cancellation wins over everything – never retry a cancelled download.
@@ -433,6 +452,7 @@ class HfDownloadWorker(QThread):
                             fh.write(chunk)
                             fh.flush()
                             bytes_written_this_session += len(chunk)
+                            session_bytes += len(chunk)
 
                             # Recent speed over the last ~3 s of this stream.
                             # Keep at least the two newest samples: on slow
@@ -476,6 +496,16 @@ class HfDownloadWorker(QThread):
                 if partial_path.exists():
                     partial_path.replace(dst)
 
+                # Statistik für die Bestätigung sammeln: Dauer über alle
+                # Versuche, Session-Menge (ohne resumed Rest), Ø-Tempo.
+                duration = max(time.monotonic() - session_start, 0.001)
+                total_bytes = self._total_size or start_pos + session_bytes
+                self.last_stats = {
+                    "duration": duration,
+                    "bytes": session_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_mbs": session_bytes / duration / 1e6,
+                }
                 self._emit_finished(
                     True, gettext("msg_download_complete").format(path=str(dst))
                 )
@@ -564,6 +594,9 @@ class BatchDownloadWorker(QThread):
         self._cancelled = False
         self._current = None  # inner HfDownloadWorker while running
         self._signal_emitted = False
+        # Statistik des erfolgreichen Batch (Dauer, Summe Session-Bytes,
+        # Ø-Tempo in MB/s, Datei-Anzahl) — liest der Dialog nach finished.
+        self.last_stats: dict | None = None
 
     def cancel(self) -> None:
         """Signal the batch (and the inner worker) to stop."""
@@ -575,6 +608,8 @@ class BatchDownloadWorker(QThread):
         try:
             total = len(self.file_paths)
             errors = []
+            batch_start = time.monotonic()
+            total_bytes = 0
             for i, fp in enumerate(self.file_paths):
                 if self._cancelled:
                     self._finish(False, gettext("msg_download_cancelled"))
@@ -605,6 +640,10 @@ class BatchDownloadWorker(QThread):
                     return
                 if not ok:
                     errors.append(f"{fp}: {msg}")
+                else:
+                    inner_stats = getattr(inner, "last_stats", None)
+                    if inner_stats:
+                        total_bytes += inner_stats.get("bytes", 0)
 
             if errors:
                 done = total - len(errors)
@@ -617,6 +656,14 @@ class BatchDownloadWorker(QThread):
                 )
             else:
                 self.progress_percent.emit(100)
+                duration = max(time.monotonic() - batch_start, 0.001)
+                self.last_stats = {
+                    "duration": duration,
+                    "bytes": total_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_mbs": total_bytes / duration / 1e6,
+                    "count": total,
+                }
                 self._finish(
                     True,
                     gettext("msg_batch_complete").format(
@@ -1420,12 +1467,35 @@ class HfDownloadDialog(QDialog):
         self.download_btn.setEnabled(True)
         self.batch_btn.setEnabled(True)
         if success:
-            QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
-            # Neu heruntergeladene Dateien mit GGUF Radar scannen (Dialog bleibt offen)
-            self._start_post_download_scan(self._last_batch_files)
+            stats_line = self._stats_line(
+                getattr(self.batch_worker, "last_stats", None)
+                if self.batch_worker else None)
+            text = message + (f"\n\n{stats_line}" if stats_line else "")
+            QMessageBox.information(self, gettext("hf_dl_dialog_title"), text)
+            # Neu heruntergeladene Dateien mit GGUF Radar scannen; ohne Scan
+            # schliesst der Dialog direkt nach der Bestätigung (close_after
+            # schliesst ihn nach dem Scan-Ergebnis).
+            if not self._start_post_download_scan(
+                self._last_batch_files, close_after=True
+            ):
+                self.reject()
         else:
             QMessageBox.critical(self, gettext("hf_dl_dialog_title"), message)
         self.status_label.setText(message)
+
+    def _stats_line(self, stats: dict | None) -> str:
+        """Statistik-Zeile für die Download-Bestätigung (Dauer/Ø-Tempo/Größe).
+
+        Leerer String, wenn keine Statistik vorliegt (z. B. Reconnect-Pfad).
+        """
+        if not stats:
+            return ""
+        size = stats.get("total_bytes") or stats.get("bytes") or 0
+        return gettext("msg_download_stats").format(
+            duration=_format_duration(stats.get("duration", 0.0)),
+            speed=f"{stats.get('speed_mbs', 0.0):.1f}",
+            size=human_size(size),
+        )
 
     # ===================================================================
     # GGUF Radar Nach-Download-Scan
@@ -1536,7 +1606,10 @@ class HfDownloadDialog(QDialog):
         self.size_label.setVisible(True)
         self.download_btn.setEnabled(True)
         if success:
-            QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
+            stats_line = self._stats_line(
+                getattr(self.worker, "last_stats", None) if self.worker else None)
+            text = message + (f"\n\n{stats_line}" if stats_line else "")
+            QMessageBox.information(self, gettext("hf_dl_dialog_title"), text)
             # Ask whether to adopt a downloaded mmproj as the current setting
             self._ask_mmproj_adoption()
             # GGUF Radar Scan: bei gestartetem Scan bleibt der Dialog bis zum
