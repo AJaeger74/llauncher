@@ -250,12 +250,25 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
                 f.seek(start)
                 data = f.read(end - start)
                 slack_nonzero += len(data) - data.count(0)
+            # Trailing-Region: Hinter der letzten Section bis file_bytes
+            # muss ebenfalls null sein. Sonst schliessen der Overlay-Check
+            # (file_bytes mitgeschrieben → file_size == file_bytes) und der
+            # Section-Slack-Check (Anhang ist keine Section) — der Anhang
+            # wäre unentdeckt. Valide Packs enden exakt am Ende der letzten
+            # Section (verifiziert am Qwen4-35B-A3B-Pack).
+            if sections and file_size >= file_bytes:
+                last_end = max(s["offset"] + s["size"] for s in sections)
+                if last_end < file_bytes:
+                    f.seek(last_end)
+                    data = f.read(file_bytes - last_end)
+                    slack_nonzero += len(data) - data.count(0)
     except OSError:
         pass
     res.slack_nonzero_bytes = slack_nonzero
     if slack_nonzero:
         anomalies.append(
-            f"{slack_nonzero} Nonzero-Bytes im Padding zwischen Sections")
+            f"{slack_nonzero} Nonzero-Bytes im Padding (zwischen Sections "
+            f"oder hinter der letzten Section)")
 
     # --- Quick-Hashes: Sections bis QUICK_HASH_MAX_BYTES ----------------
     # (Weight-Blobs laesst der Quick-Scan; Vollpruefung ist on demand)

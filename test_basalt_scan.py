@@ -169,6 +169,30 @@ class StructuralScanTests(unittest.TestCase):
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertGreater(res.slack_nonzero_bytes, 0)
 
+    def test_appended_payload_with_header_rewrite_malicious(self):
+        # Angriff: Payload hinter der letzten Section ANHAENGEN + im Header
+        # file_bytes auf die neue Gesamtgroesse REWRITE. Der Overlay-Check
+        # (file_size > file_bytes) feuert nicht mehr, der Section-Slack-
+        # Check deckt den Anhang nicht ab (er ist keine Section) — der
+        # Trailing-Region-Check (letztes Section-Ende → file_bytes muss
+        # null sein) faellt auf.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json(),
+                                       "notes.txt": b"x" * 500})
+            with open(p, "r+b") as f:
+                _magic, _version, _n, file_bytes, _ = HEADER_FMT.unpack(
+                    f.read(HEADER_FMT.size))
+            payload = b"MZ" + b"\x41" * 5000
+            with open(p, "ab") as f:
+                f.write(payload)
+            with open(p, "r+b") as f:
+                f.seek(16)  # magic(8) + version(4) + n(4) → file_bytes
+                f.write(struct.pack("<Q", file_bytes + len(payload)))
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            self.assertGreater(res.slack_nonzero_bytes, 0)
+
     def test_bad_magic_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "x.basalt"
