@@ -390,5 +390,147 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
         spawn.assert_not_called()
 
 
+class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
+    """Umschaltung auf die neue Basalt-Installation im ECHTEN Hauptfenster.
+
+    Harness wie test_basalt_panel_ui: echtes llauncher-Fenster offscreen,
+    Timer gestoppt (live-Server auf :8080), Init-Adoption zurueckgesetzt.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        super().setUp()
+        # storage-Konstanten sind Import-Zeit gebunden — pro Test aufs
+        # gepatchte Home umbinden (config.json des Tests).
+        import storage
+        storage.CONFIG_DIR = self.home / '.llauncher'
+        storage.CONFIG_FILE = storage.CONFIG_DIR / 'config.json'
+
+        from llauncher import llauncher
+        self.window = llauncher()
+        self.window.show()
+        self.app.processEvents()
+        if hasattr(self.window, 'process_check_timer'):
+            self.window.process_check_timer.stop()
+        mon = getattr(self.window, 'gpu_monitor', None)
+        if mon is not None:
+            mon.stop()
+        # Init koennte einen live-Server adoptioniert haben —zuruecksetzen
+        self.window.external_runner_pid = None
+        self.window.external_runner_args = None
+        self.window.basalt_path = None
+        self.window.selected_model = ""
+        self.addCleanup(self._teardown_window)
+
+        # Fake-Basalt-Installation (bin/basalt als Binary-Marker)
+        self.install = self.home / 'basalt-install'
+        (self.install / 'bin').mkdir(parents=True)
+        (self.install / 'bin' / 'basalt').write_bytes(b'#!/bin/sh\nexit 0\n')
+        self.basalt_bin = str(self.install / 'bin' / 'basalt')
+
+        from basalt_manager import BasaltManagerDialog
+        self.dlg = BasaltManagerDialog(parent=self.window)
+        self.addCleanup(self.dlg.close)
+        self.dlg.target_dir = self.install
+
+    def _combo_texts(self):
+        return [self.window.exe_combo.itemText(i)
+                for i in range(self.window.exe_combo.count())]
+
+    def _teardown_window(self):
+        """Tailer + Timer stoppen VOR dem Zerstören des Fensters — ein
+        laufender ServerLogTailer-QThread beim GC des Fensters segfaultet
+        (der live-Server auf :8080 hält server.log offen → Adoption
+        startet den Tailer bereits im Init-Lauf)."""
+        try:
+            self.window._stop_server_log_tailer()
+        except Exception:
+            pass
+        if hasattr(self.window, 'process_check_timer'):
+            self.window.process_check_timer.stop()
+        mon = getattr(self.window, 'gpu_monitor', None)
+        if mon is not None:
+            try:
+                mon.stop()  # wartet selbst (QThread.wait)
+            except Exception:
+                pass
+        self.window.close()
+        self.app.processEvents()
+
+    # --- find_executables: basalt unter 'Detected executables' ---
+
+    def test_find_executables_includes_basalt(self):
+        from PyQt6.QtCore import Qt
+        self.window.basalt_path = str(self.install)
+        self.window.find_executables()
+        idx = self.window.exe_combo.findText('basalt')
+        self.assertGreaterEqual(idx, 0, self._combo_texts())
+        self.assertEqual(
+            self.window.exe_combo.itemData(idx, role=Qt.ItemDataRole.UserRole),
+            self.basalt_bin)
+
+    def test_find_executables_without_basalt_root(self):
+        self.window.basalt_path = None
+        self.window.selected_model = ''
+        self.window.find_executables()
+        self.assertNotIn('basalt', self._combo_texts())
+
+    def test_find_executables_missing_binary(self):
+        empty = self.home / 'kein-bin'
+        empty.mkdir()
+        self.window.basalt_path = str(empty)
+        self.window.find_executables()
+        self.assertNotIn('basalt', self._combo_texts())
+
+    # --- Übernahme-Flow (_switch_to_basalt) ---
+
+    def test_switch_sets_basalt_path_and_selected_executable(self):
+        self.dlg._switch_to_basalt()
+        self.assertEqual(self.window.basalt_path, str(self.install))
+        cfg = json.loads((self.home / '.llauncher' / 'config.json').read_text())
+        self.assertEqual(cfg.get('basalt_path'), str(self.install))
+        self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
+
+    def test_switch_selects_basalt_in_combo(self):
+        self.dlg._switch_to_basalt()
+        self.assertEqual(self.window.exe_combo.currentText(), 'basalt',
+                         self._combo_texts())
+
+    def test_switch_switches_panel_to_basalt_mode(self):
+        from command_builder import is_basalt_model
+        self.dlg._switch_to_basalt()
+        self.app.processEvents()
+        self.assertTrue(is_basalt_model(self.window))
+        # Header + Verzeichnis-Feld zeigen den Basalt-Root
+        self.assertEqual(self.window.exe_dir_header.text(), 'Basalt-Verzeichnis:')
+        self.assertEqual(self.window.exe_line.text(), str(self.install))
+        # Labels tragen Basalt-Flag-Namen; llama.cpp-only-Zeilen versteckt
+        rows = self.window.param_row_widgets
+        self.assertTrue(
+            rows['-c']['label'].text().endswith('(--max-context)'),
+            rows['-c']['label'].text())
+        self.assertFalse(rows['-n']['label'].isVisible())
+        # Kontrollgruppe: nicht versteckte Zeile bleibt sichtbar
+        self.assertTrue(rows['-c']['label'].isVisible())
+
+    def test_switch_via_question_yes(self):
+        with patch.object(basalt_manager, '_ask_question', return_value=True):
+            self.dlg._ask_set_path()
+        self.assertEqual(self.window.exe_combo.currentText(), 'basalt')
+
+    def test_switch_via_question_no_leaves_state(self):
+        with patch.object(basalt_manager, '_ask_question', return_value=False):
+            self.dlg._ask_set_path()
+        self.assertIsNone(self.window.basalt_path)
+        cfg_path = self.home / '.llauncher' / 'config.json'
+        if cfg_path.exists():
+            cfg = json.loads(cfg_path.read_text())
+            self.assertNotIn('basalt_path', cfg)
+
+
 if __name__ == '__main__':
     unittest.main()

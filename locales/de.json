@@ -229,6 +229,7 @@
   "msg_basalt_models_symlink": "models → {path} (Symlink angelegt)",
   "msg_basalt_models_symlink_skipped": "Kein .basalt-Modelle-Verzeichnis bekannt — models/-Symlink übersprungen.",
   "msg_basalt_models_dir_nonempty": "models/ existiert als echtes Verzeichnis mit Inhalt — Symlink nicht angelegt.",
+  "msg_basalt_mode_switched": "Basalt-Modus aktiviert (Detected executables: basalt)",
   "btn_clone_repo": "Klonen",
   "fork_result_success": "'{repo}' erfolgreich geklont nach '{path}'",
   "fork_result_error": "Klonen fehlgeschlagen: {error}",

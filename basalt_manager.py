@@ -657,29 +657,61 @@ class BasaltManagerDialog(QDialog):
         self.build_btn.setEnabled(True)
         self.build_cancel_btn.setEnabled(False)
 
-    # ---- Übernahme als aktives basalt_path ----
+    # ---- Übernahme: basalt_path + Detected executables + Basalt-Modus ----
 
     def _ask_set_path(self):
         reply = _ask_question(self, gettext("basalt_result_title"),
                               gettext("msg_basalt_set_path"))
         if not reply:
             return
+        self._switch_to_basalt()
+
+    def _switch_to_basalt(self):
+        """Die neue Installation im Hauptfenster aktivschalten.
+
+        1. basalt_path + selected_executable in config.json schreiben,
+        2. 'Detected executables' neu scannen (find_executables nimmt das
+           basalt-Binary aus dem Root auf) und 'basalt' selektieren —
+           signal-blockiert, damit on_exe_changed nicht mit einem
+           falschen Pfad speichert,
+        3. update_engine_param_ui: Labels/Zeilen/Header/Verzeichnis-Feld
+           auf Basalt umschalten (is_basalt_model erkennt 'basalt').
+        """
         root = str(self.target_dir)
+        basalt_bin = str(Path(root) / "bin" / "basalt")
         parent = self.parent()
-        if parent is not None:
-            if hasattr(parent, "basalt_path"):
-                parent.basalt_path = root
-            try:
-                from storage import save_config
-                save_config({"basalt_path": root})
-            except Exception as e:
-                self._dump_to_debug(f"[BASALT] save_config fehlgeschlagen: {e}")
-            try:
-                from command_builder import update_engine_param_ui
-                update_engine_param_ui(parent)
-            except Exception:
-                pass
         self._dump_to_debug(gettext("msg_basalt_basalt_path_set").format(path=root))
+        if parent is None:
+            return
+
+        if hasattr(parent, "basalt_path"):
+            parent.basalt_path = root
+        try:
+            from storage import save_config
+            save_config({"basalt_path": root, "selected_executable": basalt_bin})
+        except Exception as e:
+            self._dump_to_debug(f"[BASALT] save_config fehlgeschlagen: {e}")
+
+        try:
+            combo = getattr(parent, "exe_combo", None)
+            if combo is not None and hasattr(parent, "find_executables"):
+                combo.blockSignals(True)
+                try:
+                    parent.find_executables()
+                    idx = combo.findText("basalt")
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                finally:
+                    combo.blockSignals(False)
+        except Exception as e:
+            self._dump_to_debug(f"[BASALT] exe_combo aktualisieren fehlgeschlagen: {e}")
+
+        try:
+            from command_builder import update_engine_param_ui
+            update_engine_param_ui(parent)
+        except Exception:
+            pass
+        self._dump_to_debug("[BASALT] " + gettext("msg_basalt_mode_switched"))
 
     # ---- models/ als Symlink auf das geteilte .basalt-Modelle-Verzeichnis ----
 

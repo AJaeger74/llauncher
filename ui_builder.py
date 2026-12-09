@@ -955,6 +955,12 @@ def setup_timers_and_load(window):
     # Model dropdown neu laden
     window.update_model_dropdown()
     
+    # Panel-Modus an die (aus Config gewählte) Engine anpassen — eine
+    # gespeicherte basalt-Auswahl in der Combo schaltet so direkt in den
+    # Basalt-Modus (Labels/Zeilen/Header/Verzeichnis-Feld).
+    from command_builder import update_engine_param_ui
+    update_engine_param_ui(window)
+    
     # Benchmark-Datei aus Config laden und ins UI-Feld setzen
     try:
         config_path = Path.home() / ".llauncher" / "config.json"

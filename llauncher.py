@@ -642,6 +642,7 @@ class llauncher(QMainWindow):
         if not exe_dir.exists():
             self.exe_combo.clear()
             self.exe_combo.addItem("llama.cpp nicht gefunden")
+            self._add_basalt_executable()
             return
 
         import sys
@@ -687,6 +688,27 @@ class llauncher(QMainWindow):
                     break
             else:
                 self.exe_combo.addItem(name)
+        self._add_basalt_executable()
+
+    def _add_basalt_executable(self):
+        """Basalt-Binary aus dem Basalt-Root unter 'Detected executables'
+        auffuehren (eigener Root — liegt nicht unter llama_cpp_path).
+
+        is_basalt_model() erkennt das Executable 'basalt' und schaltet damit
+        das Parameter-Panel auf Basalt um; itemData traegt den volle Pfad.
+        """
+        try:
+            from command_builder import basalt_display_root
+            root = basalt_display_root(self)
+        except Exception:
+            root = ""
+        if not root:
+            return
+        if self.exe_combo.findText("basalt") >= 0:
+            return
+        basalt_bin = Path(root) / "bin" / "basalt"
+        if basalt_bin.is_file():
+            self.exe_combo.addItem("basalt", str(basalt_bin))
 
     def on_exe_changed(self, name: str):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal

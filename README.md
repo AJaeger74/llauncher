@@ -221,7 +221,9 @@ dialog (`basalt_manager.py`):
   share the same model files instead of duplicating them. A real
   `models/` directory with content is never touched.
 - After a successful build the installation can be adopted as the active
-  Basalt directory (`basalt_path` in `config.json`).
+  Basalt directory (`basalt_path` in `config.json`): the `basalt` binary
+  then also appears under "Detected executables" and the GUI switches to
+  Basalt mode (labels, Basalt-only rows, directory field).
 
 ### Command Shape
 
