@@ -663,12 +663,13 @@ def build_llauncher_ui(window):
 
     main_layout.addLayout(control_row)
 
-    # ========== STATISTIKEN + PRESET BUTTONS ==========
+    # ========== PRESET BUTTONS + STATISTIKEN ==========
     stats_presets_row = QHBoxLayout()
 
     window.stats_label = QLabel(gettext("stats_label"))
 
-    # VBR Calibrate button (next to stats label)
+    # VBR Calibrate button (hoert zu den Buttons; der GPU-Output steht
+    # rechts davon — s. addWidget-Reihenfolge unten)
     window.vbr_calibrate_btn = QPushButton(gettext("btn_vbr_calibrate"))
     window.vbr_calibrate_btn.setToolTip(gettext("tooltip_vbr_calibrate"))
     window.vbr_calibrate_btn.setFixedWidth(80)
@@ -747,12 +748,15 @@ def build_llauncher_ui(window):
     scan_models_btn.setToolTip(gettext("tooltip_scan_models"))
     scan_models_btn.clicked.connect(window.scan_model_files)
     presets_layout.addWidget(scan_models_btn)
-    
-    presets_layout.addStretch()
 
-    stats_presets_row.addWidget(window.stats_label)
-    stats_presets_row.addWidget(window.vbr_calibrate_btn)
+    # Buttons links, GPU-Output rechts davon: Das GPU-Label steht als
+    # letztes Widget in der Zeile, dahinter folgt der Stretch. Ändert
+    # sich die Label-Breite (andere GPU-Werte, CX-Suffix kommt/geht),
+    # puffert der Stretch — die Button-Positionen bleiben stabil.
     stats_presets_row.addWidget(presets_frame)
+    stats_presets_row.addWidget(window.vbr_calibrate_btn)
+    stats_presets_row.addWidget(window.stats_label)
+    stats_presets_row.addStretch(1)
 
     main_layout.addLayout(stats_presets_row)
 
