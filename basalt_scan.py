@@ -118,6 +118,57 @@ def _sha256_of(f, offset, size):
     return h.digest()
 
 
+def quick_hash_candidates(sections):
+    """Sections, die im Quick-Scan per SHA-256 geprueft werden.
+
+    Schwelle QUICK_HASH_MAX_BYTES: erfasst Text-/Meta-Sections (im echten
+    Pack max. 16,1 MB), laesst Weight-Blobs (ab 44 MB) weg — deren
+    Pruefung ist die on-demand-Vollverifikation.
+    """
+    return [s for s in sections if s["size"] <= QUICK_HASH_MAX_BYTES]
+
+
+def verify_basalt_hashes(path, progress_cb: Optional[Callable[[int, int], None]] = None):
+    """SHA-256 ALLER Sections (streamt die ganze Datei) — on demand.
+
+    Liefert {"total", "verified", "mismatched": [namen], "bytes"}.
+    progress_cb mit (bytes_done, bytes_total) ueber die Section-Daten.
+    """
+    _version, _file_bytes, sections = parse_basalt_header(path)
+    verified, mismatched, done = 0, [], 0
+    total = sum(s["size"] for s in sections)
+    with open(path, "rb") as f:
+        for sec in sections:
+            if _sha256_of(f, sec["offset"], sec["size"]) != sec["sha256"]:
+                mismatched.append(sec["name"])
+            else:
+                verified += 1
+            done += sec["size"]
+            if progress_cb:
+                progress_cb(done, max(total, 1))
+    return {"total": len(sections), "verified": verified,
+            "mismatched": mismatched, "bytes": done}
+
+
+def apply_full_verification(res, verification):
+    """Vollpruef-Ergebnis in ein (Quick-)Result einarbeiten (in place).
+
+    Escaliert auf MALICIOUS bei Mismatch — die anomaly-Regel von
+    compute_verdict gaebe nur SUSPICIOUS.
+    """
+    for name in verification.get("mismatched", []):
+        res.anomalies.append(
+            f"SHA-256-Mismatch (volle Prüfung): Section '{name}'")
+    res.basalt_facts["full_hash"] = {
+        "total": verification.get("total", 0),
+        "verified": verification.get("verified", 0),
+        "mismatched": list(verification.get("mismatched", [])),
+    }
+    if verification.get("mismatched"):
+        res.verdict = "MALICIOUS"
+    return res
+
+
 def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = None):
     """Quick-Scan eines .basalt-Packs (Struktur + Text-Sections + Template).
 
@@ -199,16 +250,37 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
         anomalies.append(
             f"{slack_nonzero} Nonzero-Bytes im Padding zwischen Sections")
 
-    # --- Quick-Hashes + Meta/Template folgen in Task 3/4 ----------------
-    res.bytes_inspected = HEADER_BYTES
+    # --- Quick-Hashes: Sections bis QUICK_HASH_MAX_BYTES ----------------
+    # (Weight-Blobs laesst der Quick-Scan; Vollpruefung ist on demand)
+    quick_sections = quick_hash_candidates(sections)
+    quick_checked = quick_mismatch = 0
+    quick_done = 0
+    quick_total = sum(s["size"] for s in quick_sections)
+    try:
+        with open(p, "rb") as f:
+            for sec in quick_sections:
+                quick_checked += 1
+                if _sha256_of(f, sec["offset"], sec["size"]) != sec["sha256"]:
+                    quick_mismatch += 1
+                    anomalies.append(
+                        f"SHA-256-Mismatch: Section '{sec['name']}'")
+                quick_done += sec["size"]
+                if progress_cb:
+                    progress_cb(quick_done, max(quick_total, 1))
+    except OSError:
+        pass
+    facts["quick_hash_checked"] = quick_checked
+    facts["quick_hash_mismatch"] = quick_mismatch
+
+    # --- Meta + Template folgen in Task 4 --------------------------------
+    res.bytes_inspected = HEADER_BYTES + quick_done
     if progress_cb:
-        progress_cb(HEADER_BYTES, max(file_size, 1))
+        progress_cb(res.bytes_inspected, max(file_size, 1))
 
     res.verdict = compute_verdict(res)
-    # Scanner-Eskalation: das Format definiert die exakte Dateigroesse —
-    # jedes Byte hinter file_bytes ist Manipulation, unabhaengig von
-    # Groesse/Entropie (GGUF-Schwelle: 64 KiB).
-    if res.overlay_bytes > 0:
+    # Scanner-Eskalationen: verifizierbare Manipulation ist hoeher zu
+    # gewichten als die anomaly-Regel (die gaebe nur SUSPICIOUS).
+    if quick_mismatch or res.overlay_bytes > 0:
         res.verdict = "MALICIOUS"
     res.basalt_facts = facts
     return res

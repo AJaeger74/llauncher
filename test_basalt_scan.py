@@ -196,5 +196,70 @@ class StructuralScanTests(unittest.TestCase):
                             res.anomalies)
 
 
+class HashScanTests(unittest.TestCase):
+    def _pack(self, tmp, tamper=None):
+        return build_pack(
+            Path(tmp),
+            {"meta": _meta_json(), "notes.txt": b"hello" * 100},
+            tamper=tamper)
+
+    def test_quick_hash_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(self._pack(tmp)))
+            self.assertEqual(res.verdict, "CLEAN")
+            self.assertEqual(res.basalt_facts["quick_hash_mismatch"], 0)
+
+    def test_quick_hash_tampered_small_section_malicious(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(self._pack(tmp, tamper="notes.txt")))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            self.assertTrue(any("SHA-256" in a for a in res.anomalies),
+                            res.anomalies)
+
+    def test_quick_hash_threshold(self):
+        # Schwelle ohne riesige Fixtures pruefen (Unit-Ebene)
+        from basalt_scan import quick_hash_candidates, QUICK_HASH_MAX_BYTES
+        secs = [{"name": "meta", "size": 100},
+                {"name": "experts", "size": QUICK_HASH_MAX_BYTES + 1},
+                {"name": "edge", "size": QUICK_HASH_MAX_BYTES}]
+        self.assertEqual([s["name"] for s in quick_hash_candidates(secs)],
+                         ["meta", "edge"])
+
+    def test_verify_all_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from basalt_scan import verify_basalt_hashes
+            v = verify_basalt_hashes(str(self._pack(Path(tmp))))
+            self.assertEqual(v["mismatched"], [])
+            self.assertEqual(v["verified"], 2)
+
+    def test_verify_detects_tamper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from basalt_scan import verify_basalt_hashes
+            v = verify_basalt_hashes(
+                str(self._pack(Path(tmp), tamper="notes.txt")))
+            self.assertEqual(v["mismatched"], ["notes.txt"])
+            self.assertEqual(v["verified"], 1)
+
+    def test_apply_full_verification_escalates(self):
+        # apply_full_verification auf ein CLEAN-Result: Mismatch aus der
+        # Vollpruefung eskaliert auf MALICIOUS (anomaly-Regel wuerde nur
+        # SUSPICIOUS geben).
+        with tempfile.TemporaryDirectory() as tmp:
+            from basalt_scan import (scan_basalt_file, verify_basalt_hashes,
+                                     apply_full_verification)
+            tampered = self._pack(Path(tmp), tamper="notes.txt")
+            clean_dir = Path(tmp) / "clean"
+            clean = scan_basalt_file(
+                str(self._pack(clean_dir)))  # gleiche Sektionen, ohne Tamper
+            v = verify_basalt_hashes(str(tampered))
+            self.assertEqual(clean.verdict, "CLEAN")
+            apply_full_verification(clean, v)
+            self.assertEqual(clean.verdict, "MALICIOUS")
+            self.assertTrue(any("volle Prüfung" in a for a in clean.anomalies),
+                            clean.anomalies)
+
+
 if __name__ == '__main__':
     unittest.main()
