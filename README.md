@@ -18,6 +18,19 @@ Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
 - On success, a confirmation dialog shows duration, average speed, and
   size (single and batch); the download dialog closes afterwards (or
   after the GGUF radar scan result, if a scan was started)
+- The post-download security scan covers `.basalt` packs too
+  (`basalt_scan.py`): structural integrity (truncation, EOF overlay,
+  zero-padding between sections), quick SHA-256 verification of the
+  text/meta sections, and chat-template AST analysis — same verdict
+  dialog as GGUFs, plus an on-demand full hash verification of all
+  sections ("Volle Integritätsprüfung" in the verdict dialog)
+
+Runtime red-teaming is deliberately NOT integrated: a running server
+can be probed externally with promptfoo, e.g. `npx promptfoo redteam`
+against `http://localhost:8080`. The static file scan catches template
+injection deterministically before the weights reach the engine —
+red-team frameworks test the wrong layer (loaded model behavior, not
+file contents).
 
 ◆ **Fork Manager**
 Clone, build, and switch between different llama.cpp forks without leaving the GUI:

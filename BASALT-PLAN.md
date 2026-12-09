@@ -341,6 +341,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.7 | 2026-12-09 | Hermes | Adoption switches GUI to Basalt mode: `basalt` under "Detected executables", mode switch persisted across restarts |
 | 2.8 | 2026-12-09 | Hermes | Fix: exe-combo signals were blocked for the whole app lifetime (`finally: pass` at startup) — manual executable switching was dead. Unblock after `find_executables()`, `on_exe_changed` resolves the binary via combo itemData (basalt root / build/bin), placeholder entry guarded, preset load blocks the combo |
 | 2.9 | 2026-12-09 | Hermes | Download completion confirmation with stats (duration / avg speed / size) for single and batch downloads; dialog closes after the confirmation (or after a started GGUF scan) |
+| 2.10 | 2026-12-09 | Hermes | `.basalt` security scan (`basalt_scan.py`): structural integrity (truncation, EOF overlay, slack), quick SHA-256 of text/meta sections, chat-template AST analysis via gguf_radar, provenance facts; post-download scan dispatch by magic; on-demand full hash verification in the verdict dialog. garak/promptfoo deliberately not integrated (documented as external recipe) |
 
 ---
 
