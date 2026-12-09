@@ -67,3 +67,148 @@ def human_bytes(nbytes) -> str:
     exp = min(int(math.log(nbytes, 1024)), len(units) - 1)
     val = nbytes / (1024 ** exp)
     return f"{val:.2f} {units[exp]}"
+
+
+def parse_basalt_header(path):
+    """Header + Section-Tabelle lesen.
+
+    Liefert (version, file_bytes, sections) mit sections = Liste von
+    Dicts {name, offset, size, sha256 (32 Bytes)}.
+    ValueError bei falscher Magic, unbekannter Version oder
+    abgeschnittener/inkonsistenter Tabelle.
+    """
+    with open(path, "rb") as f:
+        header = f.read(HEADER_FMT.size)
+        if len(header) < HEADER_FMT.size:
+            raise ValueError("Datei zu klein für BASALTMF-Header")
+        magic, version, n_sections, file_bytes, _ = HEADER_FMT.unpack(header)
+        if magic != MAGIC:
+            raise ValueError("keine BASALTMF-Magic")
+        # Engine liest nur v2; v1-Dateien (Migrationstool) werden mit
+        # Notiz gescannt, nicht abgelehnt.
+        if version not in (1, 2):
+            raise ValueError(f"unbekannte BASALTMF-Version {version}")
+        if not (0 < n_sections <= MAX_SECTIONS):
+            raise ValueError(f"unplausible Section-Anzahl {n_sections}")
+        table = f.read(n_sections * ENTRY_FMT.size)
+        if len(table) < n_sections * ENTRY_FMT.size:
+            raise ValueError("Section-Tabelle abgeschnitten")
+    sections = []
+    for i in range(n_sections):
+        name, off, size, sha, _ = ENTRY_FMT.unpack(
+            table[i * ENTRY_FMT.size:(i + 1) * ENTRY_FMT.size])
+        sections.append({
+            "name": name.rstrip(b"\x00").decode("utf-8", "replace"),
+            "offset": off, "size": size, "sha256": sha,
+        })
+    return version, file_bytes, sections
+
+
+def _sha256_of(f, offset, size):
+    """SHA-256 über size Bytes ab offset (streamend, kurze Reads ok)."""
+    h = hashlib.sha256()
+    f.seek(offset)
+    remaining = size
+    while remaining > 0:
+        chunk = f.read(min(_CHUNK, remaining))
+        if not chunk:
+            break
+        h.update(chunk)
+        remaining -= len(chunk)
+    return h.digest()
+
+
+def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = None):
+    """Quick-Scan eines .basalt-Packs (Struktur + Text-Sections + Template).
+
+    Rueckgabe: FileScanResult-kompatibel; .basalt-Fakten als
+    dynamisches Attribut res.basalt_facts (Dict). progress_cb wird mit
+    (bytes_done, bytes_total) des geplanten Lesepfads aufgerufen.
+    """
+    from gguf_radar import FileScanResult, compute_verdict
+
+    p = Path(path)
+    res = FileScanResult(target=str(p), source_type="basalt-local")
+    try:
+        version, file_bytes, sections = parse_basalt_header(p)
+    except (OSError, ValueError) as exc:
+        res.error = str(exc)
+        res.verdict = "ERROR"
+        return res
+
+    file_size = p.stat().st_size
+    res.file_size = file_size
+    anomalies = res.anomalies
+    facts = {"version": version, "sections": len(sections),
+             "file_bytes": file_bytes}
+
+    # --- Truncation / EOF-Overlay --------------------------------------
+    if file_size < file_bytes:
+        anomalies.append(
+            f"Datei truncated: {file_size} Bytes vorhanden, "
+            f"Header erwartet {file_bytes}")
+    elif file_size > file_bytes:
+        res.overlay_bytes = file_size - file_bytes
+        anomalies.append(
+            f"EOF-Overlay: {res.overlay_bytes} Bytes hinter file_bytes "
+            f"({file_bytes})")
+
+    # --- Struktur: Alignment, Bounds, Overlaps --------------------------
+    prev_end = None
+    for sec in sections:
+        if sec["offset"] % SECTION_ALIGN:
+            anomalies.append(
+                f"Section '{sec['name']}' nicht 2-MiB-ausgerichtet")
+        if sec["offset"] + sec["size"] > file_bytes:
+            anomalies.append(
+                f"Section '{sec['name']}' ragt hinter file_bytes "
+                f"({file_bytes})")
+        elif sec["offset"] + sec["size"] > file_size:
+            anomalies.append(
+                f"Section '{sec['name']}' ragt hinter das echte "
+                f"Dateiende ({file_size})")
+        if prev_end is not None and sec["offset"] < prev_end:
+            anomalies.append(
+                f"Section '{sec['name']}' überlappt die vorherige Section")
+        prev_end = max(prev_end or 0, sec["offset"] + sec["size"])
+
+    # --- Slack: Padding zwischen Sections muss null sein -----------------
+    # (Format: "the bytes between sections are zero")
+    slack_nonzero = 0
+    try:
+        with open(p, "rb") as f:
+            gaps = []
+            if sections:
+                table_end = (HEADER_FMT.size
+                             + len(sections) * ENTRY_FMT.size)
+                gaps.append((table_end,
+                             min(s["offset"] for s in sections)))
+            for i in range(len(sections) - 1):
+                gaps.append((sections[i]["offset"] + sections[i]["size"],
+                             sections[i + 1]["offset"]))
+            for start, end in gaps:
+                if end <= start:
+                    continue
+                f.seek(start)
+                data = f.read(end - start)
+                slack_nonzero += len(data) - data.count(0)
+    except OSError:
+        pass
+    res.slack_nonzero_bytes = slack_nonzero
+    if slack_nonzero:
+        anomalies.append(
+            f"{slack_nonzero} Nonzero-Bytes im Padding zwischen Sections")
+
+    # --- Quick-Hashes + Meta/Template folgen in Task 3/4 ----------------
+    res.bytes_inspected = HEADER_BYTES
+    if progress_cb:
+        progress_cb(HEADER_BYTES, max(file_size, 1))
+
+    res.verdict = compute_verdict(res)
+    # Scanner-Eskalation: das Format definiert die exakte Dateigroesse —
+    # jedes Byte hinter file_bytes ist Manipulation, unabhaengig von
+    # Groesse/Entropie (GGUF-Schwelle: 64 KiB).
+    if res.overlay_bytes > 0:
+        res.verdict = "MALICIOUS"
+    res.basalt_facts = facts
+    return res

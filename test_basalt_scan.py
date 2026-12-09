@@ -121,5 +121,80 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(p.stat().st_size, file_bytes)
 
 
+class StructuralScanTests(unittest.TestCase):
+    def test_valid_pack_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()})
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "CLEAN")
+            self.assertIsNone(res.error)
+
+    def test_truncated_file_suspicious(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()}, truncate=1000)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "SUSPICIOUS")
+            self.assertTrue(any("trunc" in a.lower() for a in res.anomalies))
+
+    def test_eof_overlay_malicious(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()},
+                           append=b"MZ" + b"\x90" * 100000)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            self.assertGreater(res.overlay_bytes, 0)
+
+    def test_small_eof_overlay_still_malicious(self):
+        # Scanner-Eskalation: das Format definiert exakte Dateigroesse —
+        # JEDES Byte hinter file_bytes ist Manipulation (strenger als
+        # die GGUF-Schwelle von 64 KiB).
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()}, append=b"X" * 10)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+
+    def test_dirty_slack_malicious(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()})
+            # Padding zwischen Header-Tabelle und erster Section
+            with open(p, "r+b") as f:
+                f.seek(HEADER_BYTES)
+                f.write(b"\xde\xad\xbe\xef")
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            self.assertGreater(res.slack_nonzero_bytes, 0)
+
+    def test_bad_magic_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "x.basalt"
+            p.write_bytes(b"NOTBASALT" + b"\x00" * 100)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "ERROR")
+            self.assertIsNotNone(res.error)
+
+    def test_corrupt_table_bounds_flagged(self):
+        # Table-Eintrag faelschen: 'dense' bekommt groesse 10^9 (Offset
+        # bleibt) — ragt damit hinter file_bytes. Quick-Hash ueberspringt
+        # die Sektion (> 32 MiB), also faellt nur der Struktur-Check auf.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json(),
+                                       "dense": b"\x01" * 5000})
+            with open(p, "r+b") as f:
+                entry_off = HEADER_FMT.size + 1 * ENTRY_FMT.size  # 2. Eintrag
+                f.seek(entry_off + 64 + 8)  # name(64) + offset(8) -> size
+                f.write(struct.pack("<Q", 10 ** 9))
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "SUSPICIOUS")
+            self.assertTrue(any("file_bytes" in a for a in res.anomalies),
+                            res.anomalies)
+
+
 if __name__ == '__main__':
     unittest.main()
