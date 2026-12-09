@@ -34,6 +34,7 @@ Verdict-Eskalation des Scanners (nach compute_verdict):
 """
 
 import hashlib
+import json
 import struct
 from pathlib import Path
 from typing import Callable, Optional
@@ -135,10 +136,16 @@ def verify_basalt_hashes(path, progress_cb: Optional[Callable[[int, int], None]]
     progress_cb mit (bytes_done, bytes_total) ueber die Section-Daten.
     """
     _version, _file_bytes, sections = parse_basalt_header(path)
-    verified, mismatched, done = 0, [], 0
+    verified, mismatched, skipped, done = 0, [], 0, 0
+    file_size = Path(path).stat().st_size
     total = sum(s["size"] for s in sections)
     with open(path, "rb") as f:
         for sec in sections:
+            if sec["offset"] + sec["size"] > file_size:
+                # Ragt hinter das echte Dateiende — Struktur-Check meldet
+                # das bereits; hier zaehlen wir es nur skip.
+                skipped += 1
+                continue
             if _sha256_of(f, sec["offset"], sec["size"]) != sec["sha256"]:
                 mismatched.append(sec["name"])
             else:
@@ -147,7 +154,7 @@ def verify_basalt_hashes(path, progress_cb: Optional[Callable[[int, int], None]]
             if progress_cb:
                 progress_cb(done, max(total, 1))
     return {"total": len(sections), "verified": verified,
-            "mismatched": mismatched, "bytes": done}
+            "mismatched": mismatched, "skipped": skipped, "bytes": done}
 
 
 def apply_full_verification(res, verification):
@@ -259,6 +266,12 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     try:
         with open(p, "rb") as f:
             for sec in quick_sections:
+                # Sections, die hinter das echte Dateiende ragen, sind
+                # bereits als Struktur-Anomalie gemeldet — nicht doppelt
+                # als Hash-Mismatch werten (sonst zaehlt eine
+                # truncated Datei als Manipulation).
+                if sec["offset"] + sec["size"] > file_size:
+                    continue
                 quick_checked += 1
                 if _sha256_of(f, sec["offset"], sec["size"]) != sec["sha256"]:
                     quick_mismatch += 1
@@ -272,7 +285,70 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     facts["quick_hash_checked"] = quick_checked
     facts["quick_hash_mismatch"] = quick_mismatch
 
-    # --- Meta + Template folgen in Task 4 --------------------------------
+    # --- Meta-Section (Provenance, License, gguf_kv) ---------------------
+    meta_sec = next((s for s in sections if s["name"] == "meta"), None)
+    meta = {}
+    if meta_sec:
+        try:
+            with open(p, "rb") as f:
+                f.seek(meta_sec["offset"])
+                raw = f.read(meta_sec["size"])
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                meta = parsed
+            else:
+                anomalies.append("meta-Section enthaelt kein JSON-Objekt")
+        except (OSError, ValueError, UnicodeDecodeError):
+            anomalies.append("meta-Section nicht lesbar oder ungültiges JSON")
+    facts["model_name"] = meta.get("name") or ""
+    _lic = meta.get("license")
+    if isinstance(_lic, dict):
+        facts["license"] = _lic.get("name") or ""
+    _srcs = meta.get("sources")
+    if isinstance(_srcs, list):
+        facts["sources_count"] = len(_srcs)
+    _conv = meta.get("converter")
+    if isinstance(_conv, dict):
+        facts["converter"] = _conv.get("tool") or ""
+
+    # --- Chat-Template ----------------------------------------------------
+    # Quelle prior: Section tokenizer/chat_template.jinja, dann
+    # gguf_kv.tokenizer.chat_template. Beides fehlt (z. B. Qwen4-Pack
+    # mit tokenizer.chat_protocol='qwen4'): Protokoll-Name als INFO —
+    # keine anomaly, sonst waer jeder solche Pack SUSPICIOUS.
+    _kv = meta.get("gguf_kv")
+    gguf_kv: dict = _kv if isinstance(_kv, dict) else {}
+    template, source = None, None
+    tmpl_sec = next((s for s in sections
+                     if s["name"] == "tokenizer/chat_template.jinja"), None)
+    if tmpl_sec:
+        try:
+            with open(p, "rb") as f:
+                f.seek(tmpl_sec["offset"])
+                template = f.read(tmpl_sec["size"]).decode("utf-8", "replace")
+            source = "section"
+        except OSError:
+            pass
+    if template is None:
+        kv_tmpl = gguf_kv.get("tokenizer.chat_template")
+        if isinstance(kv_tmpl, str) and kv_tmpl:
+            template, source = kv_tmpl, "gguf_kv"
+
+    if template is not None:
+        from gguf_radar import analyze_chat_template
+        report = analyze_chat_template(template)
+        res.template_risk_score = report.risk_score
+        res.template_sha256 = report.sha256
+        res.template_findings = list(report.findings)
+        if report.parse_error:
+            anomalies.append(f"Chat-Template-Parse-Fehler: {report.parse_error}")
+        facts["template_source"] = source
+        facts["template_chars"] = report.char_length
+    else:
+        protocol = gguf_kv.get("tokenizer.chat_protocol")
+        if isinstance(protocol, str) and protocol:
+            facts["chat_protocol"] = protocol
+
     res.bytes_inspected = HEADER_BYTES + quick_done
     if progress_cb:
         progress_cb(res.bytes_inspected, max(file_size, 1))
