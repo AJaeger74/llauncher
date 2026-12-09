@@ -764,9 +764,6 @@ def build_llauncher_ui(window):
     bench_frame = QFrame()
     bench_layout = QVBoxLayout(bench_frame)
 
-    bench_label = QLabel(gettext("label_bench_results"))
-    bench_label.setFont(QFont("Monospace", 9))
-
     window.bench_table = QTableWidget()
     window.bench_table.setColumnCount(9)
     window.bench_table.setHorizontalHeaderLabels([
@@ -830,10 +827,9 @@ def build_llauncher_ui(window):
     window.bench_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     window.bench_table.customContextMenuRequested.connect(window.show_bench_context_menu)
 
-     # ========== EXPORT BUTTON ==========
+    # ========== EXPORT BUTTON ==========
     export_btn = QPushButton(gettext("btn_export"))
     export_btn.setStyleSheet("QPushButton { background-color: #0078d7; color: white; padding: 6px; border-radius: 3px; } QPushButton:hover { background-color: #006cc1; }")
-    export_btn.setMaximumWidth(120)
     
     def on_export():
         from PyQt6.QtWidgets import QFileDialog
@@ -880,9 +876,11 @@ def build_llauncher_ui(window):
                                gettext("msg_benchmark_exported_body").format(path=file_path))
 
     export_btn.clicked.connect(on_export)
-    
-    bench_layout.addWidget(export_btn, stretch=0)
-    bench_layout.addWidget(bench_label)
+
+    # AlignLeft statt frueherer MaximumWidth(120): der Laenger-Text
+    # "Export Benchmark Results" passt sich der SizeHint an, ohne dass
+    # der Button ueber die volle Frame-Breite gezogen wird.
+    bench_layout.addWidget(export_btn, stretch=0, alignment=Qt.AlignmentFlag.AlignLeft)
     bench_layout.addWidget(window.bench_table, stretch=1)
     main_layout.addWidget(bench_frame)
 
