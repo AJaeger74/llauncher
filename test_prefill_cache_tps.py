@@ -128,5 +128,39 @@ class PrefillCacheTpsTests(unittest.TestCase):
         self.assertIn("500 cached", joined)
 
 
+class CacheBustNonceTests(unittest.TestCase):
+    """Cache-Busting-Nonce: macht jeden Benchmark-Lauf zum kalten Prefill,
+    damit der Server prompt_ms meldet und der timings-Block (Preload/Gen)
+    auch bei übernommenem (warmgecachten) Server vorhanden ist."""
+
+    def test_nonce_unique_per_call(self):
+        from http_benchmark_thread import HTTPBenchmarkRunner
+        n1 = HTTPBenchmarkRunner._cache_bust_nonce()
+        n2 = HTTPBenchmarkRunner._cache_bust_nonce()
+        self.assertNotEqual(n1, n2)
+
+    def test_nonce_format(self):
+        from http_benchmark_thread import HTTPBenchmarkRunner
+        n = HTTPBenchmarkRunner._cache_bust_nonce()
+        self.assertTrue(n.startswith("[[bmk-"))
+        self.assertTrue(n.endswith("]]"))
+        # Aufbau: [[bmk-<timestamp>-<hex8>]]
+        parts = n[2:-2].split("-")
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(parts[0], "bmk")
+        self.assertTrue(parts[1].isdigit())
+        self.assertEqual(len(parts[2]), 8)
+
+    def test_nonce_breaks_prompt_prefix(self):
+        # Zwei Läufe mit gleichem Basis-Prompt ergeben unterschiedliche
+        # Final-Prompts -> Basalt kann den Praefix nicht mehr cachen.
+        from http_benchmark_thread import HTTPBenchmarkRunner
+        base = "Erkläre die Quantenverschränkung."
+        p1 = f"{HTTPBenchmarkRunner._cache_bust_nonce()}\n{base}"
+        p2 = f"{HTTPBenchmarkRunner._cache_bust_nonce()}\n{base}"
+        self.assertNotEqual(p1, p2)
+        self.assertTrue(p1.startswith("[[bmk-"))
+
+
 if __name__ == '__main__':
     unittest.main()

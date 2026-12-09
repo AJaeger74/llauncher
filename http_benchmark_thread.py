@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HTTP-based benchmark thread for llauncher - runs asynchronously with streaming support."""
 
-import json, os, select, socket, threading, time, re, traceback
+import json, os, select, socket, threading, time, re, traceback, uuid
 from pathlib import Path
 
 
@@ -257,6 +257,14 @@ class HTTPBenchmarkRunner(QThread):
         """Check if the current model is a Basalt model."""
         return bool(self.model_path and str(self.model_path).lower().endswith('.basalt'))
     
+    @staticmethod
+    def _cache_bust_nonce() -> str:
+        """Eindeutige Nonce fuer Cache-Busting. Basalt nutzt den KV-Cache fuer
+        einen passenden Prompt-Praefix; eine pro Lauf eindeutige Nonce ganz
+        vorne erzwingt einen kalten Prefill (Server meldet prompt_ms, der
+        timings-Block mit Preload/Gen-Aufschluesselung ist vorhanden)."""
+        return f"[[bmk-{int(time.time())}-{uuid.uuid4().hex[:8]}]]"
+    
     def run(self):
         self.output_signal.emit(f"DEBUG: run() started!\n")
         
@@ -267,6 +275,15 @@ class HTTPBenchmarkRunner(QThread):
         if self._context_content:
             self.raw_prompt = f"{self._context_content}\n\n{self.raw_prompt}"
             self.output_signal.emit(f"DEBUG: Combined prompt length: {len(self.raw_prompt)} chars\n")
+        
+        # Cache busting: eine eindeutige Nonce ganz vorne macht jeden
+        # Benchmark-Lauf zum KALTEN Prefill. Basalt nutzt den KV-Cache fuer
+        # einen passenden Prompt-Praefix; ohne das wuerde ein wiederholter
+        # Benchmark-Prompt aus dem Cache kommen, die Engine meldet kein
+        # prompt_ms und der timings-Block (Preload/Gen-Aufschluesselung)
+        # fehlt komplett. Die Nonce sitzt VOR dem Chat-Template, damit sie
+        # auch bei chat-templated Prompts den Praefix bricht.
+        self.raw_prompt = f"{self._cache_bust_nonce()}\n{self.raw_prompt}"
         
         # Build final prompt
         self.prompt = self._apply_chat_template_to_prompt(self.raw_prompt, self.model_path)
