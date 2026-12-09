@@ -339,6 +339,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.5 | 2026-12-09 | Hermes | Basalt install/update dialog (`basalt_manager.py`, `~/.llauncher/basalt.json`, clone+build / pull+build, adopt-as-basalt_path) |
 | 2.6 | 2026-12-09 | Hermes | Shared `.basalt` model directory (`basalt_model_directory`, asked on first use), HF download dialog `.basalt` support, `<root>/models` symlink on install |
 | 2.7 | 2026-12-09 | Hermes | Adoption switches GUI to Basalt mode: `basalt` under "Detected executables", mode switch persisted across restarts |
+| 2.8 | 2026-12-09 | Hermes | Fix: exe-combo signals were blocked for the whole app lifetime (`finally: pass` at startup) — manual executable switching was dead. Unblock after `find_executables()`, `on_exe_changed` resolves the binary via combo itemData (basalt root / build/bin), placeholder entry guarded, preset load blocks the combo |
 
 ---
 

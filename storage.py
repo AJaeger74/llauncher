@@ -216,7 +216,15 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window.model_line.setText(model_dir)
 
     # Dropdowns neu füllen (benutzt jetzt das korrekte window.model_directory)
-    window.find_executables()
+    # Signale blockiert: on_exe_changed darf beim Preset-Load nicht
+    # dazwischenfunkt (der erste Combo-Eintrag würde sonst selected_executable
+    # in der Config überschreiben); die Preset-Eigen-Logik selektiert den
+    # Eintrag gleich darunter (blockiert) und refreshed die Cache-Typen selbst.
+    window.exe_combo.blockSignals(True)
+    try:
+        window.find_executables()
+    finally:
+        window.exe_combo.blockSignals(False)
     window.update_model_dropdown()
     
     # Preset -c Wert auslesen (für Slider-Maximum-Berechnung)

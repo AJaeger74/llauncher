@@ -913,7 +913,10 @@ def setup_timers_and_load(window):
     try:
         window.find_executables()
     finally:
-        pass
+        # Signale wieder freigeben — sonst ist on_exe_changed fuer den
+        # restlichen Lebenszyklus tot (manueller Exe-Wechsel in der Combo
+        # lost dann Config-Save, Cache-Type-Update und Modus-Schalt aus)
+        window.exe_combo.blockSignals(False)
     
     # Gespeicherte Binary aus Config selektieren (muss NACH find_executables passieren,
     # weil erst dann Items in der ComboBox sind)

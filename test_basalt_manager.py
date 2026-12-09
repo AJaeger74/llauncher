@@ -430,6 +430,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.install = self.home / 'basalt-install'
         (self.install / 'bin').mkdir(parents=True)
         (self.install / 'bin' / 'basalt').write_bytes(b'#!/bin/sh\nexit 0\n')
+        (self.install / 'bin' / 'basalt').chmod(0o755)
         self.basalt_bin = str(self.install / 'bin' / 'basalt')
 
         from basalt_manager import BasaltManagerDialog
@@ -530,6 +531,35 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         if cfg_path.exists():
             cfg = json.loads(cfg_path.read_text())
             self.assertNotIn('basalt_path', cfg)
+
+    # --- Combo-Signale: manueller Exe-Wechsel muss wirken ---
+
+    def test_startup_leaves_combo_signals_unblocked(self):
+        # Der Startup-Block um find_executables() muss die Signale
+        # wieder freigeben — sonst ist on_exe_changed fuer immer tot.
+        self.assertFalse(self.window.exe_combo.signalsBlocked())
+
+    def test_manual_exe_change_fires_on_exe_changed(self):
+        from command_builder import is_basalt_model
+        self.window.basalt_path = str(self.install)
+        self.window.find_executables()
+        # Manuelle Auswahl (wie ein User-Klick in der Combo)
+        self.window.exe_combo.setCurrentText('basalt')
+        self.app.processEvents()
+        # on_exe_changed hat gefeuert: Config + Basalt-Modus
+        cfg_path = self.home / '.llauncher' / 'config.json'
+        self.assertTrue(cfg_path.exists(), 'on_exe_changed hat nicht gespeichert')
+        cfg = json.loads(cfg_path.read_text())
+        self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
+        self.assertTrue(is_basalt_model(self.window))
+
+    def test_placeholder_selection_does_not_save_config(self):
+        # Der Placeholder-Eintrag ist keine echte Auswahl — kein Config-Save
+        self.window.on_exe_changed('llama.cpp nicht gefunden')
+        cfg_path = self.home / '.llauncher' / 'config.json'
+        if cfg_path.exists():
+            cfg = json.loads(cfg_path.read_text())
+            self.assertNotIn('selected_executable', cfg)
 
 
 if __name__ == '__main__':

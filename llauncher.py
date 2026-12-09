@@ -714,6 +714,10 @@ class llauncher(QMainWindow):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal
         if not name or name == "":
             return
+        # Guard: Placeholder-Eintrag (llama.cpp-Verzeichnis fehlt) ist keine
+        # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config
+        if name == "llama.cpp nicht gefunden":
+            return
         
         import sys
         # exe_line ist die autoritative Quelle (von _switch_to_fork oder browse_llama_dir gesetzt)
@@ -725,6 +729,21 @@ class llauncher(QMainWindow):
                 print(f"[EXE-CHANGE] exe_line ist Datei: {exe_full_path}", file=sys.stderr)
             else:
                 print(f"[EXE-CHANGE] exe_line ist kein File: {candidate} (exists={candidate.exists()}, is_file={candidate.is_file()})", file=sys.stderr)
+        
+        if exe_full_path is None:
+            # itemData des Combo-Eintrags: voller Pfad aus find_executables
+            # (llama-server ggf. unter build/bin/, basalt unter <root>/bin/ —
+            # liegt NICHT unter llama_cpp_path, daher dort sonst nicht findbar)
+            try:
+                from PyQt6.QtCore import Qt
+                user_path = self.exe_combo.itemData(
+                    self.exe_combo.currentIndex(),
+                    role=Qt.ItemDataRole.UserRole)
+                if user_path and Path(user_path).is_file():
+                    exe_full_path = Path(user_path)
+                    print(f"[EXE-CHANGE] itemData: {exe_full_path}", file=sys.stderr)
+            except Exception as e:
+                print(f"[EXE-CHANGE] itemData-Fehler: {e}", file=sys.stderr)
         
         if exe_full_path is None:
             # Fallback: konstruiere Pfad aus llama_cpp_path
