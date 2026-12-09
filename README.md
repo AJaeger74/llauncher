@@ -24,6 +24,11 @@ Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
   text/meta sections, and chat-template AST analysis — same verdict
   dialog as GGUFs, plus an on-demand full hash verification of all
   sections ("Volle Integritätsprüfung" in the verdict dialog)
+- The scan report ends with the pack's provenance: every recorded
+  source file (path, size, fingerprint) and the checkpoint config
+  sha256. "Quellen prüfen…" compares those fingerprints against local
+  original files (the fingerprint is Basalt's `sha256(first 64 MiB ||
+  last 64 MiB || size)` — a fast identifier, not a full-file hash)
 
 Runtime red-teaming is deliberately NOT integrated: a running server
 can be probed externally with promptfoo, e.g. `npx promptfoo redteam`
