@@ -23,10 +23,12 @@ from basalt_manager import (
     DEFAULT_BASALT_REPO,
     BasaltManagerDialog,
     detect_basalt_state,
+    get_basalt_model_directory,
     load_basalt_config,
     ensure_basalt_config,
     save_basalt_config,
 )
+from hf_download_dialog import HfDownloadDialog
 
 
 def _tmpdir(prefix='llauncher-basalt-mgr-'):
@@ -185,6 +187,207 @@ class DialogSmokeTests(unittest.TestCase):
     def test_elapsed_format(self):
         self.assertEqual(self.dlg._format_elapsed(3661), '01:01:01')
         self.assertEqual(self.dlg._format_elapsed(59), '00:00:59')
+
+
+class _HomePatchMixin:
+    """Gepatchtes Path.home + de-Locale + Config-Helfer."""
+
+    def setUp(self):
+        self.home = _tmpdir(prefix='llauncher-modeldir-')
+        self._home_patch = patch.object(Path, 'home', return_value=self.home)
+        self._home_patch.start()
+        self.addCleanup(self._home_patch.stop)
+        from i18n import I18nManager
+        I18nManager.get_instance().load_language('de')
+
+    def _write_config(self, **updates):
+        cfg_dir = self.home / '.llauncher'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.json').write_text(json.dumps(updates))
+
+    def _read_config(self):
+        return json.loads((self.home / '.llauncher' / 'config.json').read_text())
+
+
+class BasaltModelDirTests(_HomePatchMixin, unittest.TestCase):
+    def test_configured_directory_returned(self):
+        self._write_config(basalt_model_directory=str(self.home / 'models'))
+        self.assertEqual(
+            get_basalt_model_directory(None, ask=False),
+            str(self.home / 'models'))
+
+    def test_unset_ask_false_returns_none(self):
+        self._write_config()
+        self.assertIsNone(get_basalt_model_directory(None, ask=False))
+
+    def test_unset_ask_opens_picker_and_persists(self):
+        self._write_config()
+        picked = str(self.home / 'picked-models')
+        with patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                          return_value=picked):
+            result = get_basalt_model_directory(None, ask=True)
+        self.assertEqual(result, picked)
+        self.assertEqual(self._read_config()['basalt_model_directory'], picked)
+
+    def test_picker_cancelled_returns_none(self):
+        self._write_config()
+        with patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                          return_value=''):
+            self.assertIsNone(get_basalt_model_directory(None, ask=True))
+        self.assertNotIn('basalt_model_directory', self._read_config())
+
+
+class ModelsSymlinkTests(_HomePatchMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from PyQt6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        self.dlg = BasaltManagerDialog(parent=None)
+        self.addCleanup(self.dlg.close)
+        self.install_root = self.home / 'install-root'
+        self.install_root.mkdir()
+        self.dlg.target_dir = self.install_root
+
+    def test_symlink_created_when_models_missing(self):
+        models = self.home / 'shared-models'
+        self._write_config(basalt_model_directory=str(models))
+        self.dlg._ensure_models_symlink(ask=False)
+        link = self.install_root / 'models'
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(str(link.resolve()), str(models.resolve()))
+        self.assertTrue(models.is_dir(), 'Model-Verzeichnis muss angelegt werden')
+
+    def test_existing_symlink_untouched(self):
+        models_a = self.home / 'models-a'
+        models_a.mkdir()
+        models_b = self.home / 'models-b'
+        models_b.mkdir()
+        link = self.install_root / 'models'
+        link.symlink_to(models_a)
+        self._write_config(basalt_model_directory=str(models_b))
+        self.dlg._ensure_models_symlink(ask=False)
+        self.assertEqual(str(link.resolve()), str(models_a.resolve()))
+
+    def test_empty_real_dir_replaced_by_symlink(self):
+        models = self.home / 'shared-models'
+        (self.install_root / 'models').mkdir()
+        self._write_config(basalt_model_directory=str(models))
+        self.dlg._ensure_models_symlink(ask=False)
+        self.assertTrue((self.install_root / 'models').is_symlink())
+
+    def test_nonempty_real_dir_untouched(self):
+        models = self.home / 'shared-models'
+        real = self.install_root / 'models'
+        real.mkdir()
+        (real / 'big.basalt').write_bytes(b'daten')
+        self._write_config(basalt_model_directory=str(models))
+        self.dlg._ensure_models_symlink(ask=False)
+        self.assertTrue(real.is_dir())
+        self.assertFalse(real.is_symlink())
+        self.assertTrue((real / 'big.basalt').exists(), 'Inhalt darf nicht angefasst werden')
+
+    def test_unknown_dir_ask_false_skips(self):
+        self._write_config()
+        self.dlg._ensure_models_symlink(ask=False)
+        self.assertFalse((self.install_root / 'models').exists())
+
+    def test_unknown_dir_ask_true_uses_picker_and_persists(self):
+        picked = self.home / 'picked-models'
+        self._write_config()
+        with patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                          return_value=str(picked)):
+            self.dlg._ensure_models_symlink(ask=True)
+        self.assertTrue((self.install_root / 'models').is_symlink())
+        self.assertEqual(self._read_config()['basalt_model_directory'], str(picked))
+
+    def test_clone_success_creates_symlink(self):
+        # Integrationsptest: _on_clone_finished(0, ...) verdrahtet den Symlink
+        models = self.home / 'shared-models'
+        self._write_config(basalt_model_directory=str(models))
+        with patch.object(self.dlg, '_ask_build'), \
+                patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                             return_value=str(models)):
+            self.dlg._on_clone_finished(0, '')
+        self.assertTrue((self.install_root / 'models').is_symlink())
+
+
+class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from PyQt6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        self.dlg = HfDownloadDialog(parent=None)
+        self.addCleanup(self.dlg.close)
+        self.models_dir = self.home / 'basalt-models'
+        self.models_dir.mkdir()
+
+    def test_file_filter_includes_basalt(self):
+        from types import SimpleNamespace
+        # _files_worker wird im Dialog lazy angelegt; der Staleness-Guard in
+        # _on_files_loaded verlangt eine passende Request-ID — hier simulieren.
+        self.dlg._files_worker = SimpleNamespace(
+            request_id=self.dlg._request_counter)
+        files = [
+            {"filename": "model.gguf", "size_bytes": 10},
+            {"filename": "pack.basalt", "size_bytes": 20},
+            {"filename": "model.safetensors", "size_bytes": 5},
+            {"filename": "README.md", "size_bytes": 1},
+        ]
+        self.dlg._on_files_loaded(files)
+        names = [self.dlg.file_combo.itemData(i)
+                 for i in range(self.dlg.file_combo.count())]
+        self.assertEqual(sorted(names), ['model.gguf', 'pack.basalt'])
+
+    def test_target_dir_label_basalt(self):
+        self._write_config(basalt_model_directory=str(self.models_dir))
+        self.dlg._update_target_dir_label('jesdga/Repo', 'Qwen4.basalt')
+        self.assertEqual(self.dlg.target_dir_label.text(), str(self.models_dir))
+
+    def test_target_dir_label_basalt_unknown(self):
+        self._write_config()
+        self.dlg._update_target_dir_label('jesdga/Repo', 'Qwen4.basalt')
+        self.assertIn('.basalt', self.dlg.target_dir_label.text())
+
+    def _set_basalt_url(self):
+        self.dlg.url_edit.setText(
+            'https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt'
+            '/resolve/main/Qwen3.8-FN-NVFP4-DQ6_K.basalt')
+
+    def test_start_download_basalt_goes_to_model_dir(self):
+        self._write_config(basalt_model_directory=str(self.models_dir))
+        self._set_basalt_url()
+        with patch.object(self.dlg, '_get_file_size', return_value=None), \
+                patch.object(self.dlg, '_spawn_download_worker') as spawn:
+            self.dlg._start_download()
+        spawn.assert_called_once()
+        short_id, file_path, target_dir = spawn.call_args[0]
+        self.assertEqual(short_id, 'jesdga/Qwen3.8-Flash-Next-Basalt')
+        self.assertEqual(file_path, 'Qwen3.8-FN-NVFP4-DQ6_K.basalt')
+        self.assertEqual(str(Path(target_dir)), str(self.models_dir))
+        self.assertEqual(
+            self.dlg._last_dst,
+            str(self.models_dir / 'Qwen3.8-FN-NVFP4-DQ6_K.basalt'))
+
+    def test_start_download_basalt_asks_when_unset(self):
+        self._write_config()
+        self._set_basalt_url()
+        with patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                          return_value=str(self.models_dir)), \
+                patch.object(self.dlg, '_get_file_size', return_value=None), \
+                patch.object(self.dlg, '_spawn_download_worker') as spawn:
+            self.dlg._start_download()
+        self.assertEqual(str(Path(spawn.call_args[0][2])), str(self.models_dir))
+        self.assertEqual(
+            self._read_config()['basalt_model_directory'], str(self.models_dir))
+
+    def test_start_download_basalt_cancelled_aborts(self):
+        self._write_config()
+        self._set_basalt_url()
+        with patch.object(basalt_manager.QFileDialog, 'getExistingDirectory',
+                          return_value=''), \
+                patch.object(self.dlg, '_spawn_download_worker') as spawn:
+            self.dlg._start_download()
+        spawn.assert_not_called()
 
 
 if __name__ == '__main__':

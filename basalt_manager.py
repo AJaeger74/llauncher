@@ -172,6 +172,78 @@ def detect_basalt_state(target_dir) -> str:
 
 
 # ---------------------------------------------------------------------------
+# .basalt-Modelle-Verzeichnis (config.json: basalt_model_directory)
+# ---------------------------------------------------------------------------
+
+def _config_json_path() -> Path:
+    return Path.home() / ".llauncher" / "config.json"
+
+
+def _read_llauncher_config() -> dict:
+    try:
+        with open(_config_json_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def get_basalt_model_directory(parent=None, ask: bool = True):
+    """Verzeichnis für .basalt-Modelldateien (Config-Key `basalt_model_directory`).
+
+    Mehrere Basalt-Installationen teilen sich dieses Verzeichnis (der
+    Installations-Dialog verlinkt <root>/models per Symlink darauf). Ist der
+    Key nicht gesetzt und ask=True, wird der Anwender per Verzeichnisauswahl
+    gefragt und die Antwort persistiert.
+
+    Returns:
+        Pfad als str, oder None wenn nicht konfiguriert und ask=False
+        bzw. die Auswahl abgebrochen wurde.
+    """
+    directory = str(_read_llauncher_config().get("basalt_model_directory") or "").strip()
+    if directory:
+        return str(Path(directory).expanduser())
+    if not ask:
+        return None
+
+    # Vorgeschlagener Startpunkt: models/ einer vorhandenen Basalt-
+    # Installation, sonst das reguläre Modell-Verzeichnis, sonst Home.
+    config = _read_llauncher_config()
+    start = str(Path.home())
+    basalt_path = str(config.get("basalt_path") or "").strip()
+    if basalt_path:
+        p = Path(basalt_path).expanduser()
+        if p.is_file() and p.parent.name == "bin":
+            p = p.parent.parent
+        candidate = p / "models"
+        if candidate.is_dir():
+            start = str(candidate)
+        elif p.is_dir():
+            start = str(p)
+    elif str(config.get("model_directory") or "").strip():
+        start = str(config["model_directory"]).strip()
+
+    path = QFileDialog.getExistingDirectory(
+        parent, gettext("lbl_basalt_models_dir"), start,
+        QFileDialog.Option.ShowDirsOnly,
+    )
+    if not path:
+        return None
+
+    # Antwort persistieren (best effort)
+    try:
+        cfg_path = _config_json_path()
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg = _read_llauncher_config()
+        cfg["basalt_model_directory"] = path
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+    except OSError as e:
+        sys.stderr.write(f"[BASALT] konnte basalt_model_directory nicht speichern: {e}\n")
+    return str(Path(path).expanduser())
+
+
+# ---------------------------------------------------------------------------
 # Dialog
 # ---------------------------------------------------------------------------
 
@@ -401,6 +473,9 @@ class BasaltManagerDialog(QDialog):
                 self._dump_to_debug("[BASALT] " + combined_output.strip())
             self._dump_to_debug("[BASALT] " + gettext("msg_basalt_clone_complete")
                                 .format(path=self.target_dir))
+            # models/ als Symlink aufs geteilte Model-Verzeichnis (bei
+            # unbekanntem Verzeichnis hier noch fragen)
+            self._ensure_models_symlink(ask=True)
             self._ask_build()
         else:
             error = combined_output.strip() or gettext("msg_build_failed").format(code=returncode)
@@ -428,6 +503,9 @@ class BasaltManagerDialog(QDialog):
 
         if returncode == 0:
             self._dump_to_debug("[BASALT] " + gettext("msg_pull_complete"))
+            # Bei Updates nicht nachfragen — nur setzen, wenn das
+            # Model-Verzeichnis schon konfiguriert ist.
+            self._ensure_models_symlink(ask=False)
             self._ask_build()
         else:
             self._dump_to_debug("[BASALT] " + gettext("msg_basalt_pull_failed")
@@ -602,6 +680,44 @@ class BasaltManagerDialog(QDialog):
             except Exception:
                 pass
         self._dump_to_debug(gettext("msg_basalt_basalt_path_set").format(path=root))
+
+    # ---- models/ als Symlink auf das geteilte .basalt-Modelle-Verzeichnis ----
+
+    def _ensure_models_symlink(self, ask: bool) -> None:
+        """<target>/models als Symlink auf das .basalt-Modelle-Verzeichnis anlegen.
+
+        Mehrere Basalt-Installationen teilen sich ein Model-Verzeichnis —
+        keine doppelten Modelldateien auf der Platte. Unbekanntes
+        Verzeichnis: fragen (ask=True) oder still überspringen (ask=False).
+        Ein echtes models/-Verzeichnis wird nur bei Leere ersetzt; Inhalt
+        wird niemals angefasst.
+        """
+        models_link = self.target_dir / "models"
+        if models_link.is_symlink():
+            return  # bereits geteilt — nichts zu tun
+
+        models_dir = get_basalt_model_directory(self, ask=ask)
+        if not models_dir:
+            self._dump_to_debug("[BASALT] " + gettext("msg_basalt_models_symlink_skipped"))
+            return
+
+        models_path = Path(models_dir).expanduser()
+        try:
+            # Model-Verzeichnis anlegen, falls es fehlt — ein hängender
+            # Symlink hilft niemandem.
+            models_path.mkdir(parents=True, exist_ok=True)
+            models_path = models_path.resolve()
+            if models_link.exists():
+                if any(models_link.iterdir()):
+                    self._dump_to_debug(
+                        "[BASALT] " + gettext("msg_basalt_models_dir_nonempty"))
+                    return
+                models_link.rmdir()
+            models_link.symlink_to(models_path)
+            self._dump_to_debug("[BASALT] " + gettext("msg_basalt_models_symlink")
+                                .format(path=models_path))
+        except OSError as e:
+            self._dump_to_debug(f"[BASALT] models/-Symlink fehlgeschlagen: {e}")
 
     # ---- Helpers ----
 

@@ -190,6 +190,7 @@ with a 400.
 - [x] Basalt KV combo (`--kv`) (2026-12-08): Basalt-only row (`BASELT_ONLY_PARAMS`), options parsed from the engine `--help` (fallback list), deviation-only send (default `fp16` sends nothing), custom-commands `--kv` passthrough/dedupe, preset `params` carry it, reverse routing from loaded presets and adopted servers
 - [x] Basalt Max-Running slider (`--max-running`) (2026-12-08): own Basalt-only row at the -np position (`insert_after` anchor), range 1..64, default 64 = model's most, deviation-only send (Basalt refuses starts above the model cap), custom-field passthrough/dedupe, preset `params` carry it, reverse routing from adopted servers and legacy presets
 - [x] Basalt install/update dialog (2026-12-09): `basalt_manager.py` — the chosen target directory becomes the install root; empty/missing → clone + local cmake build, existing git repo → pull + rebuild, installation without git → refused with a notice. Git URL + build command persisted in `~/.llauncher/basalt.json` (created on first dialog use). After a successful build the install can be adopted as `basalt_path`. Workers reused from `fork_manager.py`; no `QThread.terminate()` (cooperative cancel + keep-alive retire, per the open TODO item). Tests: `test_basalt_manager.py` (19/19)
+- [x] Shared `.basalt` model directory + `models/` symlink (2026-12-09): config key `basalt_model_directory` (asked on first use, persisted); HF download dialog offers `.basalt` packs next to `.gguf` and downloads them flat into that directory (`get_basalt_model_directory()` shared helper); after clone/pull `<root>/models` becomes a symlink to the shared directory (ask on fresh install, silent skip on update; real `models/` with content never touched). Tests: `test_basalt_manager.py` (36/36)
 - [x] Real context length from `.basalt` meta → slider maxima (5304ea7)
 - [x] Context slider → `--max-context` mapping + i18n label (0608dd2)
 - [x] Benchmark fixes: chat-format parsing, exact server timings (373375d), `_metrics` from manager thread (4077666), TPS wall time (639f6df)
@@ -335,6 +336,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.3 | 2026-12-08 | Hermes | Basalt directory field + `basalt_path` preset key; Basalt KV combo (`--kv`, Basalt-only row, engine-help options, deviation-only send) |
 | 2.4 | 2026-12-08 | Hermes | Basalt Max-Running slider (`--max-running`, own row at the -np position, default 64 = model's most, deviation-only send) |
 | 2.5 | 2026-12-09 | Hermes | Basalt install/update dialog (`basalt_manager.py`, `~/.llauncher/basalt.json`, clone+build / pull+build, adopt-as-basalt_path) |
+| 2.6 | 2026-12-09 | Hermes | Shared `.basalt` model directory (`basalt_model_directory`, asked on first use), HF download dialog `.basalt` support, `<root>/models` symlink on install |
 
 ---
 

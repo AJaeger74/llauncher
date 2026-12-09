@@ -35,6 +35,9 @@ from PyQt6.QtWidgets import (
     QPushButton, QComboBox, QProgressBar, QFileDialog, QMessageBox,
 )
 
+# Shared Basalt helper: model-directory resolution for .basalt downloads
+from basalt_manager import get_basalt_model_directory
+
 # Import i18n gettext function
 try:
     from i18n import I18nManager
@@ -949,15 +952,16 @@ class HfDownloadDialog(QDialog):
         if not hasattr(self, '_files_worker') or self._files_worker.request_id != self._request_counter:
             return
 
-        # Filter to only .gguf files
-        gguf_files = [f for f in files if f["filename"].lower().endswith(".gguf")]
-        if not gguf_files:
-            # Distinguish "repo is empty" from "repo has files but none are GGUF"
-            # (e.g. a PyTorch/safetensors-only release) — the latter is common
-            # and the user needs to know the listing worked.
+        # Filter to model files: .gguf (llama.cpp) and .basalt (Basalt engine)
+        model_files = [f for f in files
+                       if f["filename"].lower().endswith((".gguf", ".basalt"))]
+        if not model_files:
+            # Distinguish "repo is empty" from "repo has files but none are
+            # model files" (e.g. a PyTorch/safetensors-only release) — the
+            # latter is common and the user needs to know the listing worked.
             if files:
                 self.status_label.setText(
-                    gettext("msg_no_gguf_files").format(count=len(files))
+                    gettext("msg_no_model_files").format(count=len(files))
                 )
             else:
                 self.status_label.setText(gettext("msg_no_files_found"))
@@ -968,10 +972,10 @@ class HfDownloadDialog(QDialog):
 
         # Populate combo box with "filename (size)" entries — name order,
         # so shards like …00001-of-00004… stay in download order
-        self._file_list = gguf_files
+        self._file_list = model_files
         self.file_combo.blockSignals(True)
         self.file_combo.clear()
-        for f in gguf_files:
+        for f in model_files:
             size_str = human_size(f["size_bytes"])
             entry = f"{f['filename']} ({size_str})"
             self.file_combo.addItem(entry, f["filename"])
@@ -1002,6 +1006,13 @@ class HfDownloadDialog(QDialog):
     def _on_file_selected(self):
         """Enable download button when a file is selected."""
         self.download_btn.setEnabled(True)
+        # .basalt: show the Basalt model directory as the target (ask=False —
+        # the directory question happens at download time, not while browsing)
+        filename = str(self.file_combo.currentData() or "")
+        if filename.lower().endswith(".basalt"):
+            basalt_dir = get_basalt_model_directory(None, ask=False)
+            self.target_dir_label.setText(
+                basalt_dir or gettext("msg_basalt_dir_unknown"))
 
     def _update_target_dir_label(self, short_id: str, rel_path: str = ""):
         """Compute and display the target directory for a given short_id.
@@ -1012,6 +1023,13 @@ class HfDownloadDialog(QDialog):
         are appended to the target directory.
         """
         try:
+            # .basalt files go flat into the Basalt model directory (no repo
+            # subdirectory — matches Basalt's `--local-dir models` convention)
+            if rel_path.lower().endswith(".basalt"):
+                basalt_dir = get_basalt_model_directory(None, ask=False)
+                self.target_dir_label.setText(
+                    basalt_dir or gettext("msg_basalt_dir_unknown"))
+                return
             model_dir = self._get_model_directory()
             repo_subdir = short_id.replace("/", "_")
             target_dir = os.path.join(model_dir, repo_subdir)
@@ -1130,15 +1148,25 @@ class HfDownloadDialog(QDialog):
                                 gettext("msg_no_files_found"))
             return
 
-        model_dir = self._get_model_directory()
-        repo_subdir = short_id.replace("/", "_")
-
-        # Avoid double-adding subdir if model_dir already ends with it
-        model_dir_stripped = model_dir.rstrip(os.sep)
-        if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
-            target_dir = model_dir_stripped
+        if file_path.lower().endswith(".basalt"):
+            # .basalt: flat into the Basalt model directory; ask (and save)
+            # the directory if it is not configured yet
+            target_dir = get_basalt_model_directory(self)
+            if not target_dir:
+                # User cancelled the directory question — abort silently
+                self.download_btn.setEnabled(True)
+                self.status_label.setText("")
+                return
         else:
-            target_dir = os.path.join(model_dir, repo_subdir)
+            model_dir = self._get_model_directory()
+            repo_subdir = short_id.replace("/", "_")
+
+            # Avoid double-adding subdir if model_dir already ends with it
+            model_dir_stripped = model_dir.rstrip(os.sep)
+            if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
+                target_dir = model_dir_stripped
+            else:
+                target_dir = os.path.join(model_dir, repo_subdir)
 
         # Subdirectories inside the repo are preserved below target_dir
         dst_path = Path(target_dir) / file_path
@@ -1286,7 +1314,7 @@ class HfDownloadDialog(QDialog):
         self.cdn_speed_label.setVisible(bool(parts))
 
     def _start_batch_download(self):
-        """Start downloading all .gguf files of the current listing."""
+        """Start downloading all model files (.gguf/.basalt) of the listing."""
         text = self.url_edit.text().strip()
         if not text:
             QMessageBox.warning(self, gettext("hf_dl_dialog_title"),
@@ -1304,13 +1332,21 @@ class HfDownloadDialog(QDialog):
             QMessageBox.warning(self, gettext("hf_dl_dialog_title"), str(exc))
             return
 
-        model_dir = self._get_model_directory()
-        repo_subdir = short_id.replace("/", "_")
-        model_dir_stripped = model_dir.rstrip(os.sep)
-        if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
-            base_dir = model_dir_stripped
+        # .basalt files go flat into the Basalt model directory. A mixed
+        # .gguf/.basalt listing does not occur in practice — when .basalt
+        # files are present, the whole batch goes there.
+        if any(f["filename"].lower().endswith(".basalt") for f in self._file_list):
+            base_dir = get_basalt_model_directory(self)
+            if not base_dir:
+                return  # user cancelled the directory question
         else:
-            base_dir = os.path.join(model_dir, repo_subdir)
+            model_dir = self._get_model_directory()
+            repo_subdir = short_id.replace("/", "_")
+            model_dir_stripped = model_dir.rstrip(os.sep)
+            if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
+                base_dir = model_dir_stripped
+            else:
+                base_dir = os.path.join(model_dir, repo_subdir)
 
         # Files are grouped under their subdirectories (e.g. UD-Q4_K_XL/)
         files = sorted(self._file_list, key=lambda f: f["filename"])

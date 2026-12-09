@@ -6,13 +6,15 @@ A mixer-style launcher for controlling llama.cpp and Basalt inference engines wi
 ## Features
 
 ◆ **Hugging Face Model Download**
-Download GGUF models directly from Hugging Face Hub:
+Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
 - Use full URL or author/reponame syntax for interactive selection
 - Browse and search model repositories
 - Progress bar with percentage display
 - Cancel mid-download (keeping partial file for resuming later)
 - Overwrite confirmation for existing local files
 - Target directory preview before download starts
+- `.basalt` packs download flat into the Basalt model directory
+  (`basalt_model_directory` in `config.json`; asked on first use)
 
 ◆ **Fork Manager**
 Clone, build, and switch between different llama.cpp forks without leaving the GUI:
@@ -67,7 +69,7 @@ A second inference engine next to llama.cpp (Basalt v0.7.0):
 - Automatic detection of `.basalt` model files (BASALTMF container, not GGUF) and of executables named `basalt`
 - Basalt-mode parameter panel: native flag labels (`--max-context`, `--temperature`, ...), llama.cpp-only rows hidden, sampling sliders wired to Basalt flags (sent only on deviation from default)
 - `basalt serve <model> --python <venv>` command building; install root derived from the model path or from the `basalt_path` config key
-- Install/update dialog ("Basalt installieren/aktualisieren"): clones and builds Basalt into an empty target directory, or updates an existing git installation there (pull + build); Git URL and build command are stored in `~/.llauncher/basalt.json`
+- Install/update dialog ("Basalt installieren/aktualisieren"): clones and builds Basalt into an empty target directory, or updates an existing git installation there (pull + build); Git URL and build command are stored in `~/.llauncher/basalt.json`; `<root>/models` is symlinked to the shared `.basalt` model directory (`basalt_model_directory`) so several installations share the model files
 - Server log tailing (`~/.llauncher/server.log`) and adoption of externally started Basalt servers
 - Basalt-aware `/slots` monitoring (multi-slot aggregation, held-context occupancy) and HTTP benchmarks with `reasoning_effort`
 - Full llama.cpp ↔ Basalt parameter mapping and status: see `BASALT-PLAN.md`
@@ -212,6 +214,12 @@ dialog (`basalt_manager.py`):
 - The Git URL (default `https://github.com/jesdga95/basalt`) and the last
   build command are stored in `~/.llauncher/basalt.json`; the file is
   created on first use of the dialog if it does not exist yet.
+- `.basalt` model files live in one shared directory per user (config key
+  `basalt_model_directory`, asked on first use — the Hugging Face download
+  dialog offers `.basalt` packs too). After cloning, `<root>/models`
+  becomes a symlink to that directory, so several Basalt installations
+  share the same model files instead of duplicating them. A real
+  `models/` directory with content is never touched.
 - After a successful build the installation can be adopted as the active
   Basalt directory (`basalt_path` in `config.json`).
 
