@@ -337,7 +337,7 @@
   "msg_sanitize_done": "Bereinigte Kopie geschrieben:\n{path}\n\nZurückgewonnen: {reclaimed}",
   "msg_sanitize_failed": "Bereinigung fehlgeschlagen:\n{error}",
   "msg_scan_unavailable": "GGUF Radar nicht verfügbar (Dependencies fehlen?): {error}",
-  "btn_scan_models": "Modelle scannen…",
+  "btn_scan_models": "Modelle scannen",
   "tooltip_scan_models": "Vorhandene Modell-Dateien (.gguf/.basalt) manuell scannen: versteckte Payloads, intakte Section-Hashes, vergiftete Chat-Templates.",
   "filter_model_files": "Modell-Dateien (*.gguf *.basalt);;Alle Dateien (*)",
   "scan_basalt_header": "BASALTMF v{version} — {sections} Sections, {size}",

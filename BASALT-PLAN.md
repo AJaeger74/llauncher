@@ -343,7 +343,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.9 | 2026-12-09 | Hermes | Download completion confirmation with stats (duration / avg speed / size) for single and batch downloads; dialog closes after the confirmation (or after a started GGUF scan) |
 | 2.10 | 2026-12-09 | Hermes | `.basalt` security scan (`basalt_scan.py`): structural integrity (truncation, EOF overlay, slack), quick SHA-256 of text/meta sections, chat-template AST analysis via gguf_radar, provenance facts; post-download scan dispatch by magic; on-demand full hash verification in the verdict dialog. garak/promptfoo deliberately not integrated (documented as external recipe) |
 | 2.11 | 2026-12-09 | Hermes | Scan report ends with the full source list (path/size/fingerprint) + checkpoint config sha256 (provenance display). Source-fingerprint comparison against local originals was built then removed: the original shards are not kept locally and Basalt does not publish its fingerprints online, so there is nothing to compare against |
-| 2.12 | 2026-12-09 | Hermes | Manual rescan of existing model files: "Modelle scannen…" button (multi-select .gguf/.basalt file dialog) runs the same scan pipeline (magic dispatch) behind a cancellable progress dialog + verdict dialog; scan worker cancelled in closeEvent |
+| 2.12 | 2026-12-09 | Hermes | Manual rescan of existing model files: "Modelle scannen" button (multi-select .gguf/.basalt file dialog) runs the same scan pipeline (magic dispatch) behind a cancellable progress dialog + verdict dialog; scan worker cancelled in closeEvent |
 
 ---
 
