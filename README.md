@@ -26,9 +26,9 @@ Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
   sections ("Volle Integritätsprüfung" in the verdict dialog)
 - The scan report ends with the pack's provenance: every recorded
   source file (path, size, fingerprint) and the checkpoint config
-  sha256. "Quellen prüfen…" compares those fingerprints against local
-  original files (the fingerprint is Basalt's `sha256(first 64 MiB ||
-  last 64 MiB || size)` — a fast identifier, not a full-file hash)
+  sha256 — for reference only. The original shards are not kept
+  locally and Basalt does not publish its source fingerprints online,
+  so there is nothing to verify them against.
 
 Runtime red-teaming is deliberately NOT integrated: a running server
 can be probed externally with promptfoo, e.g. `npx promptfoo redteam`

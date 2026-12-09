@@ -176,70 +176,6 @@ def apply_full_verification(res, verification):
     return res
 
 
-# ===================================================================
-# Quellen-Verifikation (Provenance)
-# ===================================================================
-# Der Converter (tools/convert/convert.py, Funktion fingerprint())
-# zeichnet pro Quelldatei einen Fingerprint auf:
-#   sha256(first 64 MiB || last 64 MiB || size als u64 little-endian)
-# — "fast, and enough to tell two files apart". Das ist KEIN Voll-
-# hash: identischer Kopf + identisches Ende + gleiche Groesse bei
-# unterschiedlicher Mitte kollidieren. Fuer Supply-Chain-Vergleich
-# (Pack aus diesen Exakt-Quellen gebaut?) trotzdem brauchbar.
-
-FINGERPRINT_BYTES = 64 << 20
-
-
-def file_fingerprint(path) -> str:
-    """sha256 over the first and last 64 MiB and the size.
-
-    Algorithmus 1:1 aus Basalts tools/convert/convert.py uebernommen.
-    """
-    size = Path(path).stat().st_size
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        h.update(f.read(FINGERPRINT_BYTES))
-        f.seek(max(0, size - FINGERPRINT_BYTES))
-        h.update(f.read(FINGERPRINT_BYTES))
-    h.update(struct.pack("<Q", size))
-    return h.hexdigest()
-
-
-def verify_source_fingerprints(sources, sources_dir,
-                               progress_cb: Optional[Callable[[int, int], None]] = None):
-    """Vergleicht die im Pack aufgezeichneten Quellen-Fingerprints mit
-    lokalen Originaldateien (Match per Dateiname).
-
-    sources:        Liste aus meta.sources ({path, size, fingerprint}).
-    sources_dir:    Verzeichnis mit den Original-Dateien.
-    Liefert {"ok": [namen], "mismatch": [namen], "missing": [namen]}.
-    progress_cb mit (file_index, total).
-    """
-    d = Path(sources_dir)
-    ok, mismatch, missing = [], [], []
-    total = len(sources)
-    for i, src in enumerate(sources):
-        name = src.get("path") or ""
-        fp = src.get("fingerprint") or ""
-        if not name or not fp:
-            continue
-        local = d / name
-        if not local.is_file():
-            missing.append(name)
-        else:
-            try:
-                actual = file_fingerprint(local)
-            except OSError:
-                actual = ""
-            if actual == fp:
-                ok.append(name)
-            else:
-                mismatch.append(name)
-        if progress_cb:
-            progress_cb(i + 1, max(total, 1))
-    return {"ok": ok, "mismatch": mismatch, "missing": missing}
-
-
 def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = None):
     """Quick-Scan eines .basalt-Packs (Struktur + Text-Sections + Template).
 
@@ -384,7 +320,7 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     _srcs = meta.get("sources")
     if isinstance(_srcs, list):
         facts["sources_count"] = len(_srcs)
-        # Vollstaendige Liste fuer den Report + Quellen-Verifikation
+        # Vollstaendige Liste fuer den Provenance-Abschnitt im Report
         facts["sources"] = [
             {"path": s.get("path") or "",
              "size": s.get("size") or 0,

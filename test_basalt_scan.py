@@ -494,21 +494,7 @@ class ScanDialogTests(unittest.TestCase):
             self.assertIn("full_hash", res.basalt_facts)
             self.assertTrue(d.full_verify_btn.isHidden())
 
-    # --- Quellen-Verifikation im Dialog ---
-
-    def test_source_verify_button_visible_with_sources(self):
-        from gguf_scan_dialog import GgufScanResultDialog
-        res = self._basalt_result(
-            sources=[{"path": "a", "size": 1, "fingerprint": "x" * 64}])
-        d = GgufScanResultDialog(None, [res])
-        self.addCleanup(d.close)
-        self.assertFalse(d.source_verify_btn.isHidden())
-
-    def test_source_verify_button_hidden_without_sources(self):
-        from gguf_scan_dialog import GgufScanResultDialog
-        d = GgufScanResultDialog(None, [self._basalt_result()])
-        self.addCleanup(d.close)
-        self.assertTrue(d.source_verify_btn.isHidden())
+    # --- Provenance im Report + Scanner-Fakten ---
 
     def test_format_scan_details_provenance_list(self):
         from gguf_scan_dialog import format_scan_details
@@ -522,105 +508,9 @@ class ScanDialogTests(unittest.TestCase):
         self.assertIn("ab" * 32, details)
         self.assertIn("cd" * 32, details)
 
-    def test_format_scan_details_source_verify(self):
-        from gguf_scan_dialog import format_scan_details
-        res = self._basalt_result()
-        res.basalt_facts["source_verify"] = {
-            "dir": "/tmp/orig", "ok": ["a"], "mismatch": ["b"],
-            "missing": ["c"]}
-        details = format_scan_details(res)
-        self.assertIn("1 OK", details)
-        self.assertIn("1 Mismatch", details)
-        self.assertIn("1 fehlend", details)
-
-    def test_source_verify_worker_end_to_end(self):
-        # Pack mit Quellen-Meta + echte Original-Datei -> Worker -> Handler
-        import hashlib
-        import struct as _struct
-        with tempfile.TemporaryDirectory() as tmp:
-            payload = b"W" * 200000
-            h = hashlib.sha256()
-            h.update(payload[:64 << 20])
-            h.update(payload[max(0, len(payload) - (64 << 20)):])
-            h.update(_struct.pack("<Q", len(payload)))
-            orig_dir = Path(tmp) / "orig"
-            orig_dir.mkdir()
-            (orig_dir / "shard.safetensors").write_bytes(payload)
-            p = build_pack(Path(tmp), {
-                "meta": _meta_json(
-                    sources=[{"path": "shard.safetensors",
-                              "size": len(payload),
-                              "fingerprint_sha256_first_last_64mib_and_size":
-                                  h.hexdigest()}]),
-            })
-            from basalt_scan import scan_basalt_file
-            res = scan_basalt_file(str(p))
-            from gguf_scan_dialog import (GgufScanResultDialog,
-                                          _BasaltSourceVerifyWorker)
-            d = GgufScanResultDialog(None, [res])
-            self.addCleanup(d.close)
-            w = _BasaltSourceVerifyWorker(
-                res.basalt_facts["sources"], str(orig_dir))
-            captured = []
-            w.finished_signal.connect(captured.append)
-            w.run()
-            self.assertEqual(len(captured), 1)
-            d._on_source_verify_done(_NullProg(), w, str(orig_dir),
-                                     captured[0])
-            sv = res.basalt_facts["source_verify"]
-            self.assertEqual(sv["ok"], ["shard.safetensors"])
-            self.assertEqual(sv["mismatch"], [])
-            self.assertEqual(sv["missing"], [])
-
-
-class SourceVerifyTests(unittest.TestCase):
-    """Fingerprint-Algorithmus + Quellen-Verifikation (basalt_scan)."""
-
-    @staticmethod
-    def _expected_fp(data: bytes) -> str:
-        """Converter-Algorithmus (convert.py fingerprint()), unabhaengig
-        nachgebaut: sha256(first 64 MiB || last 64 MiB || size u64le)."""
-        import hashlib
-        import struct
-        size = len(data)
-        h = hashlib.sha256()
-        h.update(data[:64 << 20])
-        h.update(data[max(0, size - (64 << 20)):])
-        h.update(struct.pack("<Q", size))
-        return h.hexdigest()
-
-    def test_file_fingerprint_matches_converter_algorithm(self):
-        from basalt_scan import file_fingerprint
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "f.bin"
-            data = bytes(range(256)) * 1000  # 256 KiB (< 64 MiB)
-            p.write_bytes(data)
-            self.assertEqual(file_fingerprint(str(p)),
-                             self._expected_fp(data))
-
-    def test_verify_source_fingerprints_ok_mismatch_missing(self):
-        from basalt_scan import verify_source_fingerprints
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            good = b"WEIGHTS" * 5000
-            (d / "shard-00001.safetensors").write_bytes(good)
-            (d / "shard-00002.safetensors").write_bytes(b"OTHER" * 5000)
-            sources = [
-                {"path": "shard-00001.safetensors", "size": len(good),
-                 "fingerprint": self._expected_fp(good)},
-                {"path": "shard-00002.safetensors", "size": 1,
-                 "fingerprint": "x" * 64},  # passt nie
-            ]
-            res = verify_source_fingerprints(sources, str(d))
-            self.assertEqual(res["ok"], ["shard-00001.safetensors"])
-            self.assertEqual(res["mismatch"], ["shard-00002.safetensors"])
-            self.assertEqual(res["missing"], [])
-            res2 = verify_source_fingerprints(
-                [{"path": "nicht-da.safetensors", "size": 1,
-                  "fingerprint": "y" * 64}], str(d))
-            self.assertEqual(res2["missing"], ["nicht-da.safetensors"])
-
     def test_scanner_collects_source_facts(self):
+        # Der Scanner nimmt Quellen-Liste + config_sha256 aus dem Meta auf
+        # (Provenance-Abschnitt im Report).
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {
                 "meta": _meta_json(
