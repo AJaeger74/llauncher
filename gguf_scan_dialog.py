@@ -130,7 +130,16 @@ class GgufScanWorker(QThread):
                 self.progress.emit((i, done, total))
 
             try:
-                res = scan_local_gguf(path, progress_cb=_progress)
+                # Magic-Dispatch: BASALTMF-Container gehen an den
+                # basalt_scan, alles andere an den GGUF-Radar (eine
+                # falsche Endung aendert nichts — die Magic zaehlt).
+                with open(path, "rb") as _pf:
+                    _magic = _pf.read(8)
+                if _magic == b"BASALTMF":
+                    from basalt_scan import scan_basalt_file
+                    res = scan_basalt_file(path, progress_cb=_progress)
+                else:
+                    res = scan_local_gguf(path, progress_cb=_progress)
             except Exception as exc:
                 res = FileScanResult(
                     target=path, source_type="local",

@@ -1502,13 +1502,14 @@ class HfDownloadDialog(QDialog):
     # ===================================================================
 
     def _start_post_download_scan(self, files: list[str], close_after: bool = False) -> bool:
-        """Scannt neu heruntergeladene GGUF-Dateien mit GGUF Radar.
+        """Scannt neu heruntergeladene Modell-Dateien (.gguf/.basalt).
 
         Nur die neu heruntergeladenen Dateien, nicht den ganzen Model-Ordner.
         Liefert True, wenn ein Scan gestartet wurde (Dialog bleibt bis zum
         Ergebnis offen), sonst False (Dialog darf schliessen).
         """
-        files = [f for f in files if f and f.lower().endswith(".gguf") and os.path.exists(f)]
+        files = [f for f in files if f and os.path.exists(f)
+                 and f.lower().endswith((".gguf", ".basalt"))]
         if not files or not _scan_on_download_enabled():
             return False
 

@@ -352,5 +352,32 @@ class TemplateScanTests(unittest.TestCase):
             self.assertEqual(facts["converter"], "tools/convert/convert.py")
 
 
+class WorkerDispatchTests(unittest.TestCase):
+    """GgufScanWorker dispatched per Datei-Magic, nicht per Endung."""
+
+    def test_worker_dispatches_basalt_by_magic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()})
+            weird = Path(tmp) / "weird.gguf"  # falsche Endung — Magic zaehlt
+            weird.write_bytes(p.read_bytes())
+            from gguf_scan_dialog import GgufScanWorker
+            w = GgufScanWorker([str(weird)])
+            w.run()  # synchron — kein Event-Loop noetig fuer den Test
+            self.assertEqual(len(w.results), 1)
+            self.assertIsNotNone(
+                getattr(w.results[0], "basalt_facts", None),
+                "BASALTMF-Datei wurde nicht an basalt_scan dispatcht")
+
+    def test_worker_non_basalt_goes_to_gguf_radar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            junk = Path(tmp) / "junk.gguf"
+            junk.write_bytes(b"NOT A MODEL" * 10)
+            from gguf_scan_dialog import GgufScanWorker
+            w = GgufScanWorker([str(junk)])
+            w.run()
+            self.assertEqual(w.results[0].verdict, "ERROR")
+            self.assertIsNone(getattr(w.results[0], "basalt_facts", None))
+
+
 if __name__ == '__main__':
     unittest.main()
