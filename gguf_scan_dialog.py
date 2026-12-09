@@ -42,6 +42,7 @@ from basalt_scan import (
     human_bytes,
     scan_basalt_file,
     verify_basalt_hashes,
+    verify_source_fingerprints,
 )
 
 # Verdict → Farbe (lesbar auf dunklem und hellem Hintergrund)
@@ -154,6 +155,30 @@ def format_scan_details(res: FileScanResult) -> str:
         if "Trailing EOF overlay" in anom or "Zero-scale blocks" in anom or "Non-zero hidden bytes" in anom:
             continue
         lines.append(f"Anomaly: {escape_control(anom)}")
+    # --- Quellen-Verifikation + Provenance-Detail (basalt, am Ende) -----
+    if facts:
+        sv = facts.get("source_verify")
+        if sv:
+            lines.append(gettext("scan_basalt_source_verify").format(
+                dir=escape_control(sv.get("dir", "")),
+                ok=len(sv.get("ok", [])),
+                mismatch=len(sv.get("mismatch", [])),
+                missing=len(sv.get("missing", []))))
+            if sv.get("mismatch"):
+                lines.append(gettext("scan_basalt_source_verify_mismatch").format(
+                    names=escape_control(", ".join(sv["mismatch"]))))
+            if sv.get("missing"):
+                lines.append(gettext("scan_basalt_source_verify_missing").format(
+                    names=escape_control(", ".join(sv["missing"]))))
+        if facts.get("sources"):
+            lines.append(gettext("scan_basalt_sources_header"))
+            for s in facts["sources"]:
+                lines.append(
+                    f"  {escape_control(s['path'])}  "
+                    f"{human_bytes(s['size'])}  {s['fingerprint']}")
+        if facts.get("config_sha256"):
+            lines.append(gettext("scan_basalt_config_sha").format(
+                sha=facts["config_sha256"]))
     return "\n".join(lines)
 
 
@@ -260,6 +285,30 @@ class _BasaltFullVerifyWorker(QThread):
             self.finished_signal.emit(exc)
 
 
+class _BasaltSourceVerifyWorker(QThread):
+    """Fingerprints der im Pack aufgezeichneten Quellen gegen lokale
+    Originaldateien pruefen (Match per Dateiname)."""
+
+    progress = pyqtSignal(int)            # 0-100
+    finished_signal = pyqtSignal(object)  # dict | Exception
+
+    def __init__(self, sources, sources_dir, parent=None):
+        super().__init__(parent)
+        self.sources = sources
+        self.sources_dir = sources_dir
+
+    def run(self):
+        try:
+            def _cb(done, total):
+                if total > 0:
+                    self.progress.emit(int(done * 100 / total))
+            self.finished_signal.emit(
+                verify_source_fingerprints(self.sources, self.sources_dir,
+                                           progress_cb=_cb))
+        except Exception as exc:
+            self.finished_signal.emit(exc)
+
+
 class GgufScanResultDialog(QDialog):
     """Farbcodiertes Verdict-Dialog mit Findings, Copy-Button und CDR-Reinigung."""
 
@@ -269,6 +318,7 @@ class GgufScanResultDialog(QDialog):
         self.light_theme = light_theme
         self._sanitize_worker = None
         self._verify_worker = None
+        self._source_verify_worker = None
         # .basalt-Erkenntnisse? Dann: CDR-Sanitize verstecken (GGUF-only),
         # stattdessen on-demand-Vollverifikation anbieten.
         self._is_basalt = any(getattr(r, "basalt_facts", None) for r in results)
@@ -344,10 +394,23 @@ class GgufScanResultDialog(QDialog):
         else:
             self.full_verify_btn.setVisible(False)
 
+        # Quellen-Verifikation: nur fuer eine .basalt-Datei mit Quellen
+        self.source_verify_btn = QPushButton(gettext("btn_verify_sources"))
+        self.source_verify_btn.setMinimumHeight(34)
+        self.source_verify_btn.setToolTip(gettext("tooltip_verify_sources"))
+        self.source_verify_btn.clicked.connect(self._verify_sources)
+        _facts0 = getattr(results[0], "basalt_facts", None) if results else None
+        if self._is_basalt and len(results) == 1 \
+                and (_facts0 or {}).get("sources"):
+            btn_layout.addWidget(self.source_verify_btn)
+        else:
+            self.source_verify_btn.setVisible(False)
+
         btn_layout.addStretch()
         btn_layout.addWidget(self.copy_btn)
         btn_layout.addWidget(self.sanitize_btn)
         btn_layout.addWidget(self.full_verify_btn)
+        btn_layout.addWidget(self.source_verify_btn)
         btn_layout.addWidget(close_btn)
         layout.addLayout(btn_layout)
 
@@ -424,6 +487,54 @@ class GgufScanResultDialog(QDialog):
             "\n\n".join(format_scan_details(r) for r in self.results))
         # Einmal probiert — Button verschwindet, Result steht im Report
         self.full_verify_btn.setVisible(False)
+
+    def _verify_sources(self):
+        """On-demand: Quellen-Fingerprints gegen ein Verzeichnis mit
+        Originaldateien pruefen (Match per Dateiname)."""
+        res = self.results[0]
+        facts = getattr(res, "basalt_facts", None) or {}
+        sources = facts.get("sources") or []
+        if not sources:
+            return
+        dir_path = QFileDialog.getExistingDirectory(
+            self, gettext("btn_verify_sources"), str(Path.home()))
+        if not dir_path:
+            return
+        prog = QProgressDialog(gettext("msg_verify_sources_running"),
+                               None, 0, 100, self)
+        prog.setWindowTitle(self.windowTitle())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setCancelButton(None)
+        worker = _BasaltSourceVerifyWorker(sources, dir_path, parent=self)
+        self._source_verify_worker = worker
+        worker.progress.connect(prog.setValue)
+        worker.finished_signal.connect(
+            lambda r: self._on_source_verify_done(prog, worker, dir_path, r))
+        worker.start()
+        # Modal halten, bis der Worker fertig ist (wie bei Sanitize/Verify)
+        while worker.isRunning():
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        self._source_verify_worker = None
+        prog.close()
+
+    def _on_source_verify_done(self, prog, worker, dir_path, result):
+        prog.close()
+        if isinstance(result, Exception):
+            QMessageBox.critical(
+                self, self.windowTitle(),
+                gettext("msg_verify_sources_failed").format(
+                    error=escape_control(str(result))),
+            )
+            return
+        result["dir"] = dir_path
+        res = self.results[0]
+        res.basalt_facts["source_verify"] = result
+        # Reines Info-Resultat: kein Verdict-Eskalation (Mismatch kann
+        # auch falsches Verzeichnis / andere Checkpoint-Revision sein)
+        self.details_view.setPlainText(
+            "\n\n".join(format_scan_details(r) for r in self.results))
 
     # ------------------------------------------------------------------
     def _copy_details(self):
