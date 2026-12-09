@@ -715,8 +715,8 @@ def build_llauncher_ui(window):
         window.load_running_process_args(show_dialogs=True)
     load_args_btn.clicked.connect(on_load_args)
 
-    presets_layout.addWidget(save_btn)
     presets_layout.addWidget(load_btn)
+    presets_layout.addWidget(save_btn)
     presets_layout.addWidget(run_bench_btn)
     presets_layout.addWidget(run_bench_streaming_btn)
     presets_layout.addWidget(edit_prompt_btn)
