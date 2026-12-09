@@ -24,6 +24,9 @@ Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
   text/meta sections, and chat-template AST analysis — same verdict
   dialog as GGUFs, plus an on-demand full hash verification of all
   sections ("Volle Integritätsprüfung" in the verdict dialog)
+- Existing model files can be re-scanned on demand: the "Modelle scannen…"
+  button opens a multi-select file dialog (.gguf/.basalt) and runs the same
+  scan pipeline (magic dispatch) behind a cancellable progress dialog
 - The scan report ends with the pack's provenance: every recorded
   source file (path, size, fingerprint) and the checkpoint config
   sha256 — for reference only. The original shards are not kept

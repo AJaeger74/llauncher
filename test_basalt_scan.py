@@ -534,5 +534,76 @@ class _NullProg:
         pass
 
 
+class ManualScanTests(unittest.TestCase):
+    """Manueller Scan vorhandener Dateien (llauncher.scan_model_files)."""
+
+    def setUp(self):
+        from PyQt6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from i18n import I18nManager
+        I18nManager.get_instance().load_language('de')
+
+    def _make_host(self):
+        """Minimaler QWidget-Host mit den Attributen, die der Scan braucht."""
+        from PyQt6.QtWidgets import QWidget, QTextEdit
+        host = QWidget()
+        host.light_theme = False
+        host.model_directory = ""
+        host.debug_text = QTextEdit(host)
+        return host
+
+    def test_run_manual_model_scan_produces_results(self):
+        from unittest.mock import patch
+        from llauncher import llauncher
+        import gguf_scan_dialog as gsd
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json(),
+                                       "notes.txt": b"x" * 100})
+            host = self._make_host()
+            captured = []
+
+            class FakeDlg:
+                def __init__(self, parent, results, light_theme=False):
+                    captured.append(list(results))
+                def exec(self):
+                    return 0
+
+            with patch.object(gsd, "GgufScanResultDialog", FakeDlg):
+                llauncher._run_manual_model_scan(host, [str(p)])
+
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(len(captured[0]), 1)
+            self.assertEqual(captured[0][0].verdict, "CLEAN")
+            # Zusammenfassung landet im Debug-Text
+            self.assertIn("Scan abgeschlossen",
+                          host.debug_text.toPlainText())
+
+    def test_scan_model_files_passes_selection(self):
+        from unittest.mock import patch
+        from llauncher import llauncher
+        host = self._make_host()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()})
+            called = []
+            with patch("PyQt6.QtWidgets.QFileDialog.getOpenFileNames",
+                       return_value=([str(p)], "")), \
+                 patch.object(host, "_run_manual_model_scan",
+                              lambda files: called.append(files),
+                              create=True):
+                llauncher.scan_model_files(host)
+            self.assertEqual(called, [[str(p)]])
+
+    def test_scan_model_files_empty_selection_noop(self):
+        from unittest.mock import patch
+        from llauncher import llauncher
+        host = self._make_host()
+        with patch("PyQt6.QtWidgets.QFileDialog.getOpenFileNames",
+                   return_value=([], "")), \
+             patch.object(host, "_run_manual_model_scan",
+                          create=True) as run:
+            llauncher.scan_model_files(host)
+        run.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

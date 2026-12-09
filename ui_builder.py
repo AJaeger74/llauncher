@@ -742,6 +742,11 @@ def build_llauncher_ui(window):
     download_model_btn.setToolTip(gettext("tooltip_download_model"))
     download_model_btn.clicked.connect(window.show_hf_download_dialog)
     presets_layout.addWidget(download_model_btn)
+
+    scan_models_btn = QPushButton(gettext("btn_scan_models"))
+    scan_models_btn.setToolTip(gettext("tooltip_scan_models"))
+    scan_models_btn.clicked.connect(window.scan_model_files)
+    presets_layout.addWidget(scan_models_btn)
     
     presets_layout.addStretch()
 

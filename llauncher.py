@@ -396,6 +396,92 @@ class llauncher(QMainWindow):
         dialog = HfDownloadDialog(parent=self, current_light_theme=use_light)
         dialog.exec()
 
+    def scan_model_files(self):
+        """Manueller Security-Scan vorhandener Modell-Dateien.
+
+        Gleiche Pipeline wie der Post-Download-Scan (GgufScanWorker +
+        GgufScanResultDialog, Magic-Dispatch .gguf/.basalt) — der User waehlt
+        hier nur die Dateien selbst statt neu heruntergeladene zu scannen.
+        """
+        from PyQt6.QtWidgets import QFileDialog
+        start_dir = self.model_directory
+        if not start_dir or not Path(start_dir).is_dir():
+            start_dir = str(Path.home())
+        files, _ = QFileDialog.getOpenFileNames(
+            self, gettext("btn_scan_models"), start_dir,
+            gettext("filter_model_files"))
+        files = [f for f in files if f]
+        if not files:
+            return
+        self._run_manual_model_scan(files)
+
+    def _run_manual_model_scan(self, files: list):
+        """Scan laufen lassen: modaler Fortschritt + Cancel, dann Verdict-Dialog.
+
+        Busy-Loop mit processEvents (Pattern aus gguf_scan_dialog); das
+        Ergebnis wird direkt vom Worker gelesen (worker.results) statt ueber
+        finished_signal — ein queued-Signal-Race vermeiden.
+        """
+        from PyQt6.QtGui import QGuiApplication
+        from PyQt6.QtWidgets import QProgressDialog
+        try:
+            from gguf_scan_dialog import GgufScanWorker, GgufScanResultDialog
+        except Exception as exc:
+            QMessageBox.warning(self, gettext("scan_dialog_title"),
+                                gettext("msg_scan_unavailable").format(error=str(exc)))
+            return
+
+        # Alten Scan-Worker erst abwarten (QThread-Lifecycle)
+        old = getattr(self, "_manual_scan_worker", None)
+        if old is not None and old.isRunning():
+            old.cancel()
+            old.wait(3000)
+
+        total_files = len(files)
+        prog = QProgressDialog(
+            gettext("msg_scanning_model").format(
+                index=1, total=total_files, file=Path(files[0]).name),
+            gettext("btn_cancel"), 0, 100, self)
+        prog.setWindowTitle(gettext("scan_dialog_title"))
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+
+        worker = GgufScanWorker(files, parent=self)
+        self._manual_scan_worker = worker
+
+        def on_progress(payload):
+            index, done, file_total = payload
+            if file_total > 0:
+                overall = (index + done / file_total) / total_files
+            else:
+                overall = index / total_files
+            prog.setValue(min(100, int(overall * 100)))
+            if 0 <= index < total_files:
+                prog.setLabelText(gettext("msg_scanning_model").format(
+                    index=index + 1, total=total_files,
+                    file=Path(files[index]).name))
+
+        worker.progress.connect(on_progress)
+        prog.canceled.connect(worker.cancel)
+        worker.start()
+        # Modal halten, bis der Worker fertig ist (busy loop keeps UI alive)
+        while worker.isRunning():
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        prog.close()
+
+        results = worker.results  # direkt vom Worker (kein Signal-Race)
+        if results:
+            dlg = GgufScanResultDialog(self, results,
+                                       light_theme=self.light_theme)
+            dlg.exec()
+            order = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
+            worst = max((r.verdict for r in results),
+                        key=lambda v: order.get(v, 0))
+            self.debug_text.append(gettext("msg_scan_done").format(
+                count=len(results), verdict=worst))
+
     def on_check_process_click(self):
         """Ruft check_running_processes() auf und zeigt Output im Debug-Fenster."""
         from process_runner import check_running_processes
@@ -2639,7 +2725,13 @@ class llauncher(QMainWindow):
         self.runner = None
         if self.gpu_monitor:
             self.gpu_monitor.stop()
-        
+        # Laufenden manuellen Modell-Scan stoppen (sonst stirbt der
+        # QThread beim Fenster-GC — "destroyed while thread is running")
+        _scan_w = getattr(self, "_manual_scan_worker", None)
+        if _scan_w is not None and _scan_w.isRunning():
+            _scan_w.cancel()
+            _scan_w.wait(3000)
+
         event.accept()
 
 
