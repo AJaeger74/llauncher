@@ -733,6 +733,11 @@ def build_llauncher_ui(window):
     fork_btn.clicked.connect(window.show_fork_dialog)
     presets_layout.addWidget(fork_btn)
 
+    basalt_btn = QPushButton(gettext("btn_basalt"))
+    basalt_btn.setToolTip(gettext("tooltip_basalt"))
+    basalt_btn.clicked.connect(window.show_basalt_dialog)
+    presets_layout.addWidget(basalt_btn)
+
     download_model_btn = QPushButton(gettext("btn_download_model"))
     download_model_btn.setToolTip(gettext("tooltip_download_model"))
     download_model_btn.clicked.connect(window.show_hf_download_dialog)

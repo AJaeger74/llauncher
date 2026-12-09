@@ -67,6 +67,7 @@ A second inference engine next to llama.cpp (Basalt v0.7.0):
 - Automatic detection of `.basalt` model files (BASALTMF container, not GGUF) and of executables named `basalt`
 - Basalt-mode parameter panel: native flag labels (`--max-context`, `--temperature`, ...), llama.cpp-only rows hidden, sampling sliders wired to Basalt flags (sent only on deviation from default)
 - `basalt serve <model> --python <venv>` command building; install root derived from the model path or from the `basalt_path` config key
+- Install/update dialog ("Basalt installieren/aktualisieren"): clones and builds Basalt into an empty target directory, or updates an existing git installation there (pull + build); Git URL and build command are stored in `~/.llauncher/basalt.json`
 - Server log tailing (`~/.llauncher/server.log`) and adoption of externally started Basalt servers
 - Basalt-aware `/slots` monitoring (multi-slot aggregation, held-context occupancy) and HTTP benchmarks with `reasoning_effort`
 - Full llama.cpp ↔ Basalt parameter mapping and status: see `BASALT-PLAN.md`
@@ -193,6 +194,27 @@ Full status and the llama.cpp ↔ Basalt parameter mapping: `BASALT-PLAN.md`.
 - Basalt mode activates when the selected model ends in `.basalt` or the
   selected executable is named `basalt`.
 
+### Installation / Update via GUI
+
+The "Basalt installieren/aktualisieren" button opens the Basalt manager
+dialog (`basalt_manager.py`):
+
+- The chosen target directory becomes the install root (the layout
+  `resolve_basalt` expects: `<root>/bin/basalt`, `<root>/serve/`,
+  `<root>/.venv/`).
+- Missing or empty target → Basalt is cloned from its git repo into that
+  directory and built locally (cmake, editable build command).
+- Existing git repo there → update only: `git pull` + rebuild (the build
+  step is asked for separately, like the fork manager).
+- Installation without a git repo (e.g. a release archive) → the dialog
+  reports that a git-based update is not possible and leaves the
+  directory untouched.
+- The Git URL (default `https://github.com/jesdga95/basalt`) and the last
+  build command are stored in `~/.llauncher/basalt.json`; the file is
+  created on first use of the dialog if it does not exist yet.
+- After a successful build the installation can be adopted as the active
+  Basalt directory (`basalt_path` in `config.json`).
+
 ### Command Shape
 
 ```
@@ -312,6 +334,7 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 ├── float_slider_sync.py      # DirectClickSlider + Float/Integer Slider Creation
 ├── help_parser.py            # Dynamic parameter extraction from llama-server --help
 ├── fork_manager.py           # Clone/build/switch llama.cpp forks
+├── basalt_manager.py         # Basalt install/update dialog (clone+build / pull+build)
 ├── settings_dialog.py        # Theme, language, path settings
 ├── chat_templates.py         # Model-specific chat templates for benchmarks
 ├── http_benchmark_thread.py  # HTTP streaming benchmark QThread
@@ -321,6 +344,7 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 ├── model_info_fetcher.py     # Running model info via HTTP API
 ├── test_vram_calibration.py  # VRAM estimation calibration tests
 ├── test_launch_cmds.py       # Launch-Command smoke test (offscreen)
+├── test_basalt_manager.py    # Basalt-Manager-Tests (Zustand, basalt.json, Dialog)
 ├── verify_estimate.py        # Quick VRAM estimate verification script
 ├── i18n.py                   # I18nManager + gettext system
 ├── i18n_util.py              # Language helpers (auto-detect, defaults)
@@ -347,7 +371,7 @@ For vision models:
 - **GPU Monitoring**: nvidia-smi (NVIDIA-only)
 - **Process Management**: QThread with multi-signal shutdown (SIGINT→SIGTERM→SIGKILL)
 - **Styling**: Qt Style Sheet (QSS)
-- **Modularized**: ~14900 lines total across 29 modules; `llauncher.py` acts as orchestrator (~2712 lines)
+- **Modularized**: ~15300 lines total across 29 modules; `llauncher.py` acts as orchestrator (~2750 lines)
 - **Signal Handling**: Custom `object` type signals to avoid PyQt6 32-bit int truncation on large value emissions (progress sizes)
 - **i18n**: JSON-based translation system with lazy loading and runtime language switching
 - **Chat Templates**: Automatic template formatting per model family to prevent generation collapse during benchmarks

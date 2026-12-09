@@ -2,7 +2,7 @@
 ## llauncher / Basalt v0.7.0
 
 **Author:** Hermes
-**Date:** 2026-12-06 (original draft), updated 2026-12-08
+**Date:** 2026-12-06 (original draft), updated 2026-12-09
 **Status:** Implemented — branch `basalt-integration` (22 commits ahead of `main`), core complete and tested
 
 ---
@@ -189,6 +189,7 @@ with a 400.
 - [x] Basalt directory field + `basalt_path` preset key (2026-12-08): the directory field/header switches to "Basalt directory" in Basalt mode and shows the install root (`basalt_path`, else derived from the model path); Browse selects the Basalt root; Basalt presets save the root as `basalt_path` instead of `llama_cpp_path` (save dialog + `save_active_preset`, load via `apply_preset`)
 - [x] Basalt KV combo (`--kv`) (2026-12-08): Basalt-only row (`BASELT_ONLY_PARAMS`), options parsed from the engine `--help` (fallback list), deviation-only send (default `fp16` sends nothing), custom-commands `--kv` passthrough/dedupe, preset `params` carry it, reverse routing from loaded presets and adopted servers
 - [x] Basalt Max-Running slider (`--max-running`) (2026-12-08): own Basalt-only row at the -np position (`insert_after` anchor), range 1..64, default 64 = model's most, deviation-only send (Basalt refuses starts above the model cap), custom-field passthrough/dedupe, preset `params` carry it, reverse routing from adopted servers and legacy presets
+- [x] Basalt install/update dialog (2026-12-09): `basalt_manager.py` — the chosen target directory becomes the install root; empty/missing → clone + local cmake build, existing git repo → pull + rebuild, installation without git → refused with a notice. Git URL + build command persisted in `~/.llauncher/basalt.json` (created on first dialog use). After a successful build the install can be adopted as `basalt_path`. Workers reused from `fork_manager.py`; no `QThread.terminate()` (cooperative cancel + keep-alive retire, per the open TODO item). Tests: `test_basalt_manager.py` (19/19)
 - [x] Real context length from `.basalt` meta → slider maxima (5304ea7)
 - [x] Context slider → `--max-context` mapping + i18n label (0608dd2)
 - [x] Benchmark fixes: chat-format parsing, exact server timings (373375d), `_metrics` from manager thread (4077666), TPS wall time (639f6df)
@@ -333,6 +334,7 @@ The draft (2026-12-06) proposed a heavier integration that was **not** built:
 | 2.2 | 2026-12-08 | Hermes | Basalt-mode UI implemented (item 7 done); README documented; unused library path removed (item 3) |
 | 2.3 | 2026-12-08 | Hermes | Basalt directory field + `basalt_path` preset key; Basalt KV combo (`--kv`, Basalt-only row, engine-help options, deviation-only send) |
 | 2.4 | 2026-12-08 | Hermes | Basalt Max-Running slider (`--max-running`, own row at the -np position, default 64 = model's most, deviation-only send) |
+| 2.5 | 2026-12-09 | Hermes | Basalt install/update dialog (`basalt_manager.py`, `~/.llauncher/basalt.json`, clone+build / pull+build, adopt-as-basalt_path) |
 
 ---
 
