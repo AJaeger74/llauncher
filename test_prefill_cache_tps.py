@@ -162,5 +162,83 @@ class CacheBustNonceTests(unittest.TestCase):
         self.assertTrue(p1.startswith("[[bmk-"))
 
 
+class BasaltDoneLineTests(unittest.TestCase):
+    """Fallback: Prefill-/Generation-Zahlen aus der Basalt-Engine-Zeile
+    '[server] ... done' in server.log, wenn die HTTP-Antwort keine Timings
+    liefert (z. B. übernommener Server im Standard-Modus)."""
+
+    SAMPLE = ("[server] s1 done  pp=9991/0c 1.0s 10164t/s  tg=2046 520.2t/s "
+              "acc=66% dl=2.5  ttft=1.0s  end=stop")
+
+    def test_parse_done_line(self):
+        from llauncher import parse_basalt_done_line
+        r = parse_basalt_done_line(self.SAMPLE)
+        self.assertEqual(r["prefill_tokens"], 9991)
+        self.assertAlmostEqual(r["prompt_eval_time_ms"], 1000.0)
+        self.assertEqual(r["gen_tokens"], 2046)
+        # eval_time_ms = gen_tokens / gen_rate * 1000
+        self.assertAlmostEqual(r["eval_time_ms"], 2046 / 520.2 * 1000, places=1)
+
+    def test_parse_non_matching_line(self):
+        from llauncher import parse_basalt_done_line
+        self.assertIsNone(parse_basalt_done_line("[server] some other line"))
+        self.assertIsNone(parse_basalt_done_line(""))
+        self.assertIsNone(parse_basalt_done_line(None))
+
+    def test_read_from_file_last_wins(self):
+        import tempfile
+        import os
+        from llauncher import read_basalt_done_metrics
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "server.log")
+            with open(log, "w") as f:
+                f.write("[server] s0 done  pp=100/0c 0.5s 200t/s  tg=10 20t/s x\n")
+                f.write("[server] s1 done  pp=9991/0c 1.0s 10164t/s  tg=2046 520.2t/s x\n")
+            r = read_basalt_done_metrics(log)
+            self.assertEqual(r["prefill_tokens"], 9991)  # letzte Zeile gewinnt
+
+    def test_read_missing_file(self):
+        from llauncher import read_basalt_done_metrics
+        self.assertIsNone(read_basalt_done_metrics("/nonexistent/server.log"))
+
+    def test_on_benchmark_finished_uses_done_line_fallback(self):
+        # HTTP-Antwort ohne Timings (adoptierter Server, Standard-Modus):
+        # die Fallback-Zahlen fuellen Preload- + Gen-Sektionen.
+        from unittest.mock import patch
+        import llauncher as ll_mod
+        metrics = {
+            "eval_time": None, "prompt_eval_time": None,
+            "prefill_tokens": 9991, "completion_tokens": 2046,
+            "total_tokens": 12037,
+        }
+        done = {"prompt_eval_time_ms": 1000.0, "prefill_tokens": 9991,
+                "eval_time_ms": 3933.0, "gen_tokens": 2046}
+        with patch.object(ll_mod, "read_basalt_done_metrics",
+                          return_value=done):
+            cap, debug_lines = _run_finished(metrics)
+        # Preload: 9991 Tokens / 1.0s
+        self.assertAlmostEqual(cap["preload_tps"], 9991 / 1.0, places=0)
+        self.assertEqual(cap["preload_tokens"], 9991)
+        joined = "\n".join(debug_lines)
+        self.assertIn("Prompt eval time", joined)
+        self.assertIn("Generation time", joined)
+
+    def test_http_timings_take_precedence_over_done_line(self):
+        # Liefern die HTTP-Timings Werte, darf der Fallback nicht eingreifen.
+        from unittest.mock import patch
+        import llauncher as ll_mod
+        metrics = {
+            "eval_time": 2.0, "prompt_eval_time": 1.0,
+            "prefill_tokens": 1000, "completion_tokens": 100,
+            "total_tokens": 1100,
+        }
+        called = []
+        with patch.object(ll_mod, "read_basalt_done_metrics",
+                          side_effect=lambda *a, **k: called.append(1)):
+            cap, _ = _run_finished(metrics)
+        self.assertEqual(called, [])  # Fallback ueberhaupt nicht aufgerufen
+        self.assertAlmostEqual(cap["preload_tps"], 1000 / 1.0, places=1)
+
+
 if __name__ == '__main__':
     unittest.main()
