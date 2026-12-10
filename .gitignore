@@ -8,3 +8,4 @@ venv/
 TODO.md
 basalt-analysis/
 *.bak
+.hermes/
