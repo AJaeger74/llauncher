@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable inspection of running llama.cpp servers."""
 
+import os
 import shlex
 import psutil
 from process_runner import find_llama_processes
@@ -16,7 +17,11 @@ def _gettext(key: str) -> str:
 
 
 def check_existing_process(window):
-    """Detect external servers without adopting the launcher's own runner."""
+    """Detect external servers without adopting the launcher's own runner.
+    
+    Supports both llama.cpp servers (llama-server) and Basalt servers
+    (python -m serve.server; the engine child is not adopted).
+    """
     runner = getattr(window, 'runner', None)
     if runner and runner.isRunning():
         window.external_runner_pid = None
@@ -44,6 +49,37 @@ def check_existing_process(window):
         window.status_label.setStyleSheet("")
         window.start_stop_btn.setText(_gettext("btn_start"))
         window.start_stop_btn.setObjectName("StartButton")
+
+
+def find_log_holder(log_path, pids=None):
+    """Return the pid of a server process that currently holds log_path open.
+
+    pids defaults to all running server processes (find_llama_processes()).
+    Used after check_existing_process() adopted an external server: when a
+    Basalt/llama-server process keeps ~/.llauncher/server.log open, the GUI
+    can tail it into the debug output. None when nobody holds the file —
+    e.g. a server started manually in a terminal, or by an older launcher
+    without file logging.
+    """
+    try:
+        target = os.path.realpath(str(log_path))
+    except OSError:
+        return None
+    if pids is None:
+        pids = find_llama_processes()
+    for pid in pids:
+        try:
+            for entry in psutil.Process(pid).open_files():
+                try:
+                    if os.path.realpath(entry.path) == target:
+                        return pid
+                except OSError:
+                    continue
+        except psutil.Error:
+            # NoSuchProcess (died mid-scan), AccessDenied (other user):
+            # not our holder, keep looking.
+            continue
+    return None
 
 
 def get_running_server_command(window):

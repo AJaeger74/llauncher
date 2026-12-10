@@ -31,6 +31,25 @@ gettext = I18nManager.get_instance().gettext
 from storage import load_presets, save_benchmarks, load_benchmarks, save_presets
 
 
+def _preset_is_basalt(window, selected_model: str = "") -> bool:
+    """Basalt-Preset? — Live-GUI-Zustand (exe/Modell) oder der gespeicherte
+    Modellpfad (.basalt)."""
+    from command_builder import is_basalt_model
+    return is_basalt_model(window) or str(selected_model or "").lower().endswith(".basalt")
+
+
+def _switch_preset_to_basalt(preset: dict, window) -> None:
+    """Basalt-Presets speichern den Installations-Root unter `basalt_path`
+    statt `llama_cpp_path` (Nutzer-Konvention, 2026-12-08). Der Root kommt
+    aus window.basalt_path oder wird aus dem Modellpfad abgeleitet; das
+    Binary liegt unter <root>/bin/basalt."""
+    from command_builder import basalt_display_root
+    preset.pop("llama_cpp_path", None)
+    root = basalt_display_root(window)
+    if root:
+        preset["basalt_path"] = root
+
+
 def save_active_preset(window):
     """Save current config as preset to ~/.llauncher/presets.json"""
     from storage import CONFIG_DIR
@@ -45,6 +64,10 @@ def save_active_preset(window):
     
     name = config.get("preset_name", "Unnamed")
     preset = {"name": name, **preset_data}
+    
+    # Basalt-Presets: Installations-Root als `basalt_path` statt `llama_cpp_path`
+    if _preset_is_basalt(window, config.get("selected_model", "")):
+        _switch_preset_to_basalt(preset, window)
     
     # Immer selected_exe aus Config mitnehmen (falls vorhanden)
     selected_exec = config.get("selected_executable") or config.get("selected_exe")
@@ -159,11 +182,22 @@ def show_preset_save_dialog(window, param_sliders, PARAM_DEFINITIONS,
             "params": {},
         }
 
+        # Basalt-Presets: Installations-Root als `basalt_path` statt `llama_cpp_path`
+        if _preset_is_basalt(window, selected_model):
+            _switch_preset_to_basalt(preset, window)
+
         # Skip-Flag für Launch-Commands (config.json) aus der Checkbox
         preset["skip_launch_cmds"] = skip_launch_cmds_cb.isChecked()
         
-        # Parameter aus Slidern sammeln
-        for param_key, config in PARAM_DEFINITIONS.items():
+        # Parameter aus Slidern sammeln (llama.cpp-Zeilen; die Basalt-eigene
+        # KV-Combo-Zeile --kv nur im Basalt-Modus mitnehmen — llama.cpp-
+        # Presets sollen nicht mit --kv-Rauschen volllaufen)
+        from params import BASELT_PARAM_DEFINITIONS
+        from command_builder import is_basalt_model
+        save_definitions = dict(PARAM_DEFINITIONS)
+        if is_basalt_model(window):
+            save_definitions.update(BASELT_PARAM_DEFINITIONS)
+        for param_key, config in save_definitions.items():
             if param_key not in param_sliders:
                 continue
             
@@ -242,6 +276,28 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
                      param_sliders, PARAM_DEFINITIONS, llama_cpp_path,
                      model_directory, selected_model, mmproj_line, exe_combo):
     """Zeigt die vollständige Kommandozeile im Debug-Bereich."""
+    
+    # Basalt-Preset: das Modell geht als positionales Argument, die
+    # llama.cpp-Assembly unten (-m, --mmproj, Slider) passt nicht.
+    # show_preset_args laeuft IMMER nach apply_preset — die UI traegt
+    # also bereits die Preset-Werte. get_full_args() ist damit der
+    # kanonische Weg zum Kommando (derselbe wie im Live-Debug-Panel) und
+    # parst die Custom-Flags zeilenweise.
+    preset_model = str(preset.get("selected_model", "") or "")
+    if preset_model.lower().endswith(".basalt"):
+        cmd_line = ""
+        try:
+            from command_builder import get_full_args
+            cmd_line = " ".join(get_full_args(window))
+        except Exception:
+            cmd_line = f"basalt serve {preset_model}"
+        debug_text.clear()
+        lines = []
+        if preset_model and not Path(preset_model).exists():
+            lines.append(f"  ✘ {gettext('msg_preset_model_missing').format(name=preset_name, path=preset_model)}\n")
+        lines.append(f"=== Preset: {preset_name} ===\n\nEngine: basalt serve\n\nKommandozeile:\n{cmd_line}\n")
+        debug_text.setPlainText("".join(lines))
+        return
     
     args = []
     
@@ -344,10 +400,16 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
                     else:
                         args.append(str(value))
     
-    # Custom Commands aus Preset (plain Anhaengung, passend zu on_param_changed)
+    # Custom Commands aus Preset — zeilenweise parsen wie im Live-Panel.
+    # Der bisherige Blob-Anhang fuehrte bei mehrzeiligen Presets zu EINEM
+    # Token mit eingebetteten Newlines in der Anzeige.
     custom_text = preset.get("custom_commands", "").strip()
     if custom_text:
-        args.append(custom_text)
+        try:
+            from command_builder import _parse_custom_commands_text
+            args.extend(_parse_custom_commands_text(custom_text))
+        except Exception:
+            args.append(custom_text)
 
     # Kommandozeile formatieren (plain join, passend zu build_full_command/on_param_changed)
     cmd_line = " ".join(args if args else [])

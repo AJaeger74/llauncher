@@ -31,8 +31,9 @@ class BenchmarkManager:
         if hasattr(self.window, 'cancel_bench_btn'):
             self.window.cancel_bench_btn.setEnabled(True)
         
-        # Ensure we don't have a stale benchmark thread
-        bench_thread = getattr(self.window, 'bench_thread', None)
+        # Ensure we don't have a stale benchmark thread (the runner lives on
+        # the manager, not on the window — window.bench_thread is always None)
+        bench_thread = self.bench_thread
         if bench_thread and bench_thread.isRunning():
             from PyQt6.QtWidgets import QMessageBox
             QMessageBox.warning(self.window, "Fehler", "Ein Benchmark läuft bereits.")
@@ -45,6 +46,7 @@ class BenchmarkManager:
         if not hasattr(self.window, 'gpu_monitor') or not self.window.gpu_monitor.isRunning():
             from gpu_monitor import GPUMonitor
             self.window.gpu_monitor = GPUMonitor()
+            self.window.gpu_monitor._window = self.window  # Engine-Erkennung + Host/Port-Auflösung
             self.window.gpu_monitor.gpu_update.connect(self.window.update_gpu_display)
             self.window.gpu_monitor.start()
         
@@ -60,7 +62,7 @@ class BenchmarkManager:
         
         self.bench_thread = HTTPBenchmarkRunner(
             max_tokens=max_tokens,
-            server_pid=self.window.external_runner_pid,
+            server_pid=self._server_pid_for_benchmark(),
             streaming=True,
             model_path=self.window.selected_model
         )
@@ -94,7 +96,7 @@ class BenchmarkManager:
         
         self.bench_thread = HTTPBenchmarkRunner(
             max_tokens=max_tokens,
-            server_pid=self.window.external_runner_pid,
+            server_pid=self._server_pid_for_benchmark(),
             streaming=False,
             model_path=self.window.selected_model
         )
@@ -104,6 +106,17 @@ class BenchmarkManager:
         self.bench_thread.token_update_signal.connect(self.window.on_benchmark_token_update)
         self.bench_thread.start()
     
+    def _server_pid_for_benchmark(self):
+        """PID whose --port/--host the benchmark should follow: the launcher's
+        own runner when it started the server, else the adopted external one."""
+        runner = getattr(self.window, 'runner', None)
+        try:
+            if runner and runner.isRunning():
+                return runner.get_pid()
+        except Exception:
+            pass
+        return getattr(self.window, 'external_runner_pid', None)
+
     def cancel_benchmark(self):
         """Cancel the currently running benchmark."""
         print("[DEBUG] cancel_benchmark() called!")  # Terminal output for debugging

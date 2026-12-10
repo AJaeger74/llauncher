@@ -225,6 +225,16 @@ def on_model_selected(window, model_name: str) -> None:
     model_path = (Path(window.model_directory) / model_name).resolve()
     window.selected_model = str(model_path)
 
+    # Label hinter "Context Size" an die Engine anpassen:
+    # llama.cpp -> (-c), Basalt -> (--max-context); plus Sichtbarkeit
+    # der llama.cpp-only-Parameter (command_builder.update_engine_param_ui)
+    try:
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        update_engine_param_ui(window)
+        update_basalt_kv_options(window)
+    except Exception:
+        pass
+
     # Import translation function here to avoid circular imports
     try:
         from i18n import I18nManager
@@ -232,6 +242,83 @@ def on_model_selected(window, model_name: str) -> None:
     except Exception:
         def gettext(key):
             return key
+
+    # Basalt-Modelle sind keine GGUF-Dateien: keine Tensor-Infos, keine
+    # Architektur aus GGUF-Sections. Aber das .basalt-Pack hat Metadaten:
+    # die "meta"-Section (JSON, BASALTMF-Container) enthält gguf_kv —
+    # dieselben GGUF-Metadaten wie in GGUF-Dateien, inkl. Kontextlänge
+    # unter "<arch>.context_length". Deshalb werden die Slider-Maxima für
+    # -c (und über sync_max_tokens_limit() für -n) auf die echte
+    # (trainierte) Kontextlänge gesetzt statt auf den statischen 8192-Cap
+    # aus params.py. Das Kommando lautet `basalt serve <modell>` — Modell
+    # als positionales Argument, nie `-m`. Der Context-Size-Slider-Wert
+    # wird als --max-context angehaengt; uebrige Basalt-Flags (--port,
+    # --kv, --ple-io, --vision, --alias, ...) kommen aus dem
+    # Custom-Commands-Feld.
+    if model_path.suffix.lower() == ".basalt":
+        window._model_info = None
+        # Kommandozeile IMMER sofort neu zeichnen: selected_model ist oben
+        # schon gesetzt. Ohne diesen Call bleibt beim Preset-Load (oder Modell-
+        # Wechsel) die alte llama.cpp-Zeile im Debug-Panel stehen, obwohl
+        # get_full_args() korrekt ist. on_param_changed() leert das Feld und
+        # schreibt "Engine: basalt serve" + korrekten Command; die Info-
+        # zeilen unten werden danach angehaengt.
+        try:
+            window.on_param_changed()
+        except Exception:
+            pass
+        try:
+            size_str = format_size(model_path.stat().st_size)
+        except OSError:
+            size_str = gettext("msg_unavailable")
+
+        # Echte Kontextlänge aus dem meta-Section des Packs lesen
+        try:
+            from basalt_utils import read_basalt_context_length
+            ctx_length = read_basalt_context_length(str(model_path))
+        except Exception:
+            ctx_length = None
+
+        window.debug_text.append("\u2500" * 60)
+        window.debug_text.append(f"\U0001f4e6 {gettext('msg_model_selected')}: {model_path.name} ({size_str})")
+        window.debug_text.append(f"  Engine: basalt serve {model_path.name}")
+        window.debug_text.append(f"  {gettext('debug_context_length')}   {ctx_length or gettext('msg_not_found')}")
+        window.debug_text.append("  Hinweis: Context Size laeuft als --max-context vom Slider.")
+        window.debug_text.append("  Uebrige Basalt-Flags (--kv, --vision, --alias, ...) ueber das")
+        window.debug_text.append("  Custom-Commands-Feld setzen.")
+        window.debug_text.append("\u2500" * 60)
+        window.debug_text.append("")
+
+        # -c-Slider-Maximum auf die echte Kontextlänge des Packs setzen
+        # (gleiche Logik wie der GGUF-Pfad unten); -n folgt über
+        # sync_max_tokens_limit().
+        if ctx_length and ctx_length > 0:
+            param_sliders = getattr(window, "param_sliders", None)
+            slider_data = param_sliders.get("-c") if isinstance(param_sliders, dict) else None
+            if isinstance(slider_data, dict):
+                slider = slider_data["slider"]
+                edit = slider_data["edit"]
+
+                # Maximum ZUERST setzen (Qt clamped den Wert sonst beim
+                # setMaximum nach unten)
+                slider.setMaximum(ctx_length)
+
+                # Set default value - BUT only if we're not loading from a preset or running process!
+                if not getattr(window, 'loading_running_args', False) and not getattr(window, 'loading_preset', False):
+                    slider.setValue(ctx_length)
+
+                # Update edit widget width for new max number
+                # Skip if loading preset — apply_preset() already sets the correct width
+                if not getattr(window, 'loading_preset', False) and not getattr(window, 'loading_running_args', False):
+                    max_width = len(str(ctx_length)) * 9 + 15
+                    edit.setMinimumWidth(max_width)
+                    edit.setMaximumWidth(max_width)
+
+            # -n (Max Tokens) Maximum an die Context-Größe koppeln — der
+            # statische 8192-Cap aus params.py soll hier nicht greifen
+            from float_slider_sync import sync_max_tokens_limit
+            sync_max_tokens_limit(window)
+        return
 
     # Display GGUF metadata in debug text
     if model_path.exists() and model_path.is_file():

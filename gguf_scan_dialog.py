@@ -37,6 +37,12 @@ except ImportError:
 from gguf_radar import __version__ as RADAR_VERSION, FileScanResult, scan_local_gguf
 from gguf_radar.cdr import CDRSanitizationResult, sanitize_gguf_file
 from gguf_radar.safe_text import escape_control
+from basalt_scan import (
+    apply_full_verification,
+    human_bytes,
+    scan_basalt_file,
+    verify_basalt_hashes,
+)
 
 # Verdict → Farbe (lesbar auf dunklem und hellem Hintergrund)
 VERDICT_COLORS = {
@@ -54,19 +60,70 @@ VERDICT_ORDER = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
 
 def format_scan_details(res: FileScanResult) -> str:
     """Text-Report eines Scan-Ergebnisses, sicher gegen Control-Chars."""
-    lines = [f"gguf-radar {RADAR_VERSION} — {escape_control(res.target)}"]
+    facts = getattr(res, "basalt_facts", None)
+    if facts:
+        lines = [f"basalt_scan — {escape_control(res.target)}"]
+    else:
+        lines = [f"gguf-radar {RADAR_VERSION} — {escape_control(res.target)}"]
     lines.append(f"Verdict: {res.verdict}")
-    meta = []
-    if res.gguf_version is not None:
-        meta.append(f"GGUF v{res.gguf_version}")
-    if res.architecture:
-        meta.append(f"arch={escape_control(res.architecture)}")
-    if res.file_size is not None:
-        meta.append(f"size={res.file_size} bytes")
-    if res.alignment is not None:
-        meta.append(f"alignment={res.alignment}B")
-    if meta:
-        lines.append(", ".join(meta))
+    if facts:
+        # BASALTMF-Report: Container-Fakten statt GGUF-Meta
+        size_str = human_bytes(facts.get("file_bytes") or res.file_size or 0)
+        lines.append(gettext("scan_basalt_header").format(
+            version=facts.get("version", "?"),
+            sections=facts.get("sections", 0),
+            size=size_str))
+        fh = facts.get("full_hash")
+        if fh:
+            if fh.get("mismatched"):
+                lines.append(gettext("scan_basalt_hash_mismatch").format(
+                    mismatch=len(fh["mismatched"]),
+                    names=escape_control(", ".join(fh["mismatched"]))))
+            else:
+                lines.append(gettext("scan_basalt_hash_full_ok").format(
+                    verified=fh.get("verified", 0),
+                    total=fh.get("total", 0)))
+        else:
+            qm = facts.get("quick_hash_mismatch", 0)
+            note = ""
+            if qm:
+                note = gettext("scan_basalt_hash_quick_mismatch_note").format(
+                    mismatch=qm)
+            lines.append(gettext("scan_basalt_hash_quick").format(
+                checked=facts.get("quick_hash_checked", 0), note=note))
+        # Template-Headerzeile kommt weiter unten (gemeinsam mit GGUF);
+        # ohne Template das benannte Protokoll zeigen (INFO).
+        if not (res.template_findings or res.template_risk_score) \
+                and facts.get("chat_protocol"):
+            lines.append(gettext("scan_basalt_protocol").format(
+                protocol=escape_control(facts["chat_protocol"])))
+        prov = []
+        if facts.get("model_name"):
+            prov.append(escape_control(facts["model_name"]))
+        if facts.get("sources_count"):
+            prov.append(gettext("scan_basalt_sources").format(
+                count=facts["sources_count"]))
+        if facts.get("license"):
+            prov.append(escape_control(facts["license"]))
+        if facts.get("converter"):
+            prov.append(escape_control(facts["converter"]))
+        if prov:
+            lines.append(gettext("scan_basalt_provenance").format(
+                detail=" | ".join(prov)))
+        if res.verdict in ("SUSPICIOUS", "MALICIOUS"):
+            lines.append(gettext("scan_basalt_no_sanitize"))
+    else:
+        meta = []
+        if res.gguf_version is not None:
+            meta.append(f"GGUF v{res.gguf_version}")
+        if res.architecture:
+            meta.append(f"arch={escape_control(res.architecture)}")
+        if res.file_size is not None:
+            meta.append(f"size={res.file_size} bytes")
+        if res.alignment is not None:
+            meta.append(f"alignment={res.alignment}B")
+        if meta:
+            lines.append(", ".join(meta))
     if res.error:
         lines.append(f"Error: {escape_control(res.error)}")
     if res.overlay_bytes > 0:
@@ -97,6 +154,17 @@ def format_scan_details(res: FileScanResult) -> str:
         if "Trailing EOF overlay" in anom or "Zero-scale blocks" in anom or "Non-zero hidden bytes" in anom:
             continue
         lines.append(f"Anomaly: {escape_control(anom)}")
+    # --- Quellen-Verifikation + Provenance-Detail (basalt, am Ende) -----
+    if facts:
+        if facts.get("sources"):
+            lines.append(gettext("scan_basalt_sources_header"))
+            for s in facts["sources"]:
+                lines.append(
+                    f"  {escape_control(s['path'])}  "
+                    f"{human_bytes(s['size'])}  {s['fingerprint']}")
+        if facts.get("config_sha256"):
+            lines.append(gettext("scan_basalt_config_sha").format(
+                sha=facts["config_sha256"]))
     return "\n".join(lines)
 
 
@@ -130,7 +198,15 @@ class GgufScanWorker(QThread):
                 self.progress.emit((i, done, total))
 
             try:
-                res = scan_local_gguf(path, progress_cb=_progress)
+                # Magic-Dispatch: BASALTMF-Container gehen an den
+                # basalt_scan, alles andere an den GGUF-Radar (eine
+                # falsche Endung aendert nichts — die Magic zaehlt).
+                with open(path, "rb") as _pf:
+                    _magic = _pf.read(8)
+                if _magic == b"BASALTMF":
+                    res = scan_basalt_file(path, progress_cb=_progress)
+                else:
+                    res = scan_local_gguf(path, progress_cb=_progress)
             except Exception as exc:
                 res = FileScanResult(
                     target=path, source_type="local",
@@ -170,6 +246,31 @@ class GgufSanitizeWorker(QThread):
 # Verdict-Dialog
 # ===================================================================
 
+class _BasaltFullVerifyWorker(QThread):
+    """SHA-256 aller Sections einer .basalt-Datei (on demand).
+
+    Liefert per finished_signal das Verifikations-Dict — oder die
+    Exception bei Fehlschlag (Mirror von GgufSanitizeWorker).
+    """
+
+    progress = pyqtSignal(int)            # 0-100
+    finished_signal = pyqtSignal(object)  # dict | Exception
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.path = path
+
+    def run(self):
+        try:
+            def _cb(done, total):
+                if total > 0:
+                    self.progress.emit(int(done * 100 / total))
+            self.finished_signal.emit(
+                verify_basalt_hashes(self.path, progress_cb=_cb))
+        except Exception as exc:
+            self.finished_signal.emit(exc)
+
+
 class GgufScanResultDialog(QDialog):
     """Farbcodiertes Verdict-Dialog mit Findings, Copy-Button und CDR-Reinigung."""
 
@@ -178,6 +279,10 @@ class GgufScanResultDialog(QDialog):
         self.results = results
         self.light_theme = light_theme
         self._sanitize_worker = None
+        self._verify_worker = None
+        # .basalt-Erkenntnisse? Dann: CDR-Sanitize verstecken (GGUF-only),
+        # stattdessen on-demand-Vollverifikation anbieten.
+        self._is_basalt = any(getattr(r, "basalt_facts", None) for r in results)
 
         self.setWindowTitle(gettext("scan_dialog_title"))
         self.setMinimumWidth(680)
@@ -188,39 +293,16 @@ class GgufScanResultDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
 
         # --- Verdict (gross, farbcodiert, eine Zeile je Datei) ---
-        verdict_label = QLabel()
-        verdict_label.setWordWrap(True)
-        verdict_html = ""
-        for res in results:
-            color = VERDICT_COLORS.get(res.verdict, "#666")
-            name = escape_control(Path(res.target).name)
-            desc_key = {
-                "CLEAN": "scan_verdict_clean_desc",
-                "SUSPICIOUS": "scan_verdict_suspicious_desc",
-                "MALICIOUS": "scan_verdict_malicious_desc",
-                "ERROR": "scan_verdict_error_desc",
-            }.get(res.verdict, "")
-            desc = escape_control(gettext(desc_key)) if desc_key else ""
-            verdict_html += (
-                f'<span style="color:{color}; font-size:18pt; font-weight:bold;">{res.verdict}</span>'
-                f"&nbsp;&nbsp;{name}<br>"
-                f'<span style="font-size:9pt; color:#888;">{desc}</span><br>'
-            )
-        verdict_label.setText(verdict_html.rstrip("<br>"))
-        layout.addWidget(verdict_label)
+        self.verdict_label = QLabel()
+        self.verdict_label.setWordWrap(True)
+        layout.addWidget(self.verdict_label)
 
         # --- Risk-Score-Zeile ---
-        score_lines = []
-        for res in results:
-            if res.template_findings or res.template_risk_score > 0:
-                score_lines.append(
-                    f"{Path(res.target).name}: "
-                    + gettext("scan_risk_score").format(score=res.template_risk_score)
-                )
-        if score_lines:
-            score_label = QLabel("  |  ".join(score_lines))
-            score_label.setStyleSheet("color: #b8860b; font-size: 10pt; font-weight: bold;")
-            layout.addWidget(score_label)
+        self.score_label = QLabel()
+        self.score_label.setStyleSheet("color: #b8860b; font-size: 10pt; font-weight: bold;")
+        layout.addWidget(self.score_label)
+
+        self._render_verdict()
 
         # --- Findings / Details ---
         details_label = QLabel(gettext("scan_details_label"))
@@ -255,20 +337,104 @@ class GgufScanResultDialog(QDialog):
         close_btn.setMinimumHeight(34)
         close_btn.clicked.connect(self.accept)
 
-        # CDR-Reinigung nur bei Verdacht/Verdachtsfall auf genau eine Datei
+        # CDR-Reinigung nur bei Verdacht/Verdachtsfall auf genau einer
+        # GGUF-Datei (.basalt: kein verlustfreier Rebuild moeglich)
         suspicious = [r for r in results if r.verdict in ("SUSPICIOUS", "MALICIOUS")]
-        if len(results) == 1 and suspicious:
+        if len(results) == 1 and suspicious and not self._is_basalt:
             btn_layout.addWidget(self.sanitize_btn)
         else:
             self.sanitize_btn.setVisible(False)
 
+        # On-demand-Vollverifikation nur fuer eine .basalt-Datei
+        self.full_verify_btn = QPushButton(gettext("btn_full_verify"))
+        self.full_verify_btn.setMinimumHeight(34)
+        self.full_verify_btn.setToolTip(gettext("tooltip_full_verify"))
+        self.full_verify_btn.clicked.connect(self._full_verify)
+        if self._is_basalt and len(results) == 1:
+            btn_layout.addWidget(self.full_verify_btn)
+        else:
+            self.full_verify_btn.setVisible(False)
+
         btn_layout.addStretch()
         btn_layout.addWidget(self.copy_btn)
         btn_layout.addWidget(self.sanitize_btn)
+        btn_layout.addWidget(self.full_verify_btn)
         btn_layout.addWidget(close_btn)
         layout.addLayout(btn_layout)
 
         self.apply_theme(light_theme)
+
+    def _render_verdict(self):
+        """Verdict-Label + Risk-Score-Zeile aus self.results zeichnen.
+
+        Als eigene Methode, damit der Full-Verify-Button das Display
+        in-place aktualisieren kann, ohne den Dialog neu zu oeffnen.
+        """
+        verdict_html = ""
+        for res in self.results:
+            color = VERDICT_COLORS.get(res.verdict, "#666")
+            name = escape_control(Path(res.target).name)
+            desc_key = {
+                "CLEAN": "scan_verdict_clean_desc",
+                "SUSPICIOUS": "scan_verdict_suspicious_desc",
+                "MALICIOUS": "scan_verdict_malicious_desc",
+                "ERROR": "scan_verdict_error_desc",
+            }.get(res.verdict, "")
+            desc = escape_control(gettext(desc_key)) if desc_key else ""
+            verdict_html += (
+                f'<span style="color:{color}; font-size:18pt; font-weight:bold;">{res.verdict}</span>'
+                f"&nbsp;&nbsp;{name}<br>"
+                f'<span style="font-size:9pt; color:#888;">{desc}</span><br>'
+            )
+        self.verdict_label.setText(verdict_html.rstrip("<br>"))
+
+        score_lines = []
+        for res in self.results:
+            if res.template_findings or res.template_risk_score > 0:
+                score_lines.append(
+                    f"{Path(res.target).name}: "
+                    + gettext("scan_risk_score").format(score=res.template_risk_score)
+                )
+        self.score_label.setText("  |  ".join(score_lines))
+        self.score_label.setVisible(bool(score_lines))
+
+    def _full_verify(self):
+        """On-demand: SHA-256 aller Sections (liest die ganze Datei)."""
+        prog = QProgressDialog(gettext("msg_full_verify_running"), None, 0, 100, self)
+        prog.setWindowTitle(self.windowTitle())
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setCancelButton(None)
+
+        worker = _BasaltFullVerifyWorker(self.results[0].target, parent=self)
+        self._verify_worker = worker
+        worker.progress.connect(prog.setValue)
+        worker.finished_signal.connect(
+            lambda r: self._on_full_verify_done(prog, worker, r))
+        worker.start()
+        # Modal halten, bis der Worker fertig ist (wie beim Sanitize)
+        while worker.isRunning():
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        self._verify_worker = None
+        prog.close()
+
+    def _on_full_verify_done(self, prog: QProgressDialog, worker, result):
+        prog.close()
+        if isinstance(result, Exception):
+            QMessageBox.critical(
+                self, self.windowTitle(),
+                gettext("msg_full_verify_failed").format(
+                    error=escape_control(str(result))),
+            )
+            return
+        res = self.results[0]
+        apply_full_verification(res, result)
+        self._render_verdict()
+        self.details_view.setPlainText(
+            "\n\n".join(format_scan_details(r) for r in self.results))
+        # Einmal probiert — Button verschwindet, Result steht im Report
+        self.full_verify_btn.setVisible(False)
 
     # ------------------------------------------------------------------
     def _copy_details(self):

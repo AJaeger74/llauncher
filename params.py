@@ -144,6 +144,45 @@ PARAM_DEFINITIONS_BASE = {
 }
 
 
+# Basalt-eigene Parameter: NICHT in PARAM_DEFINITIONS_BASE (llama.cpp),
+# sondern eigene Zeile(n), die nur im Basalt-Modus sichtbar sind
+# (command_builder.update_engine_param_ui, BASELT_ONLY_PARAMS).
+# "insert_after" verankert die Zeile im Build-Order-Hinter dem genannten
+# llama.cpp-Key (ui_builder) — so sitzt --max-running an der Position der
+# -np-Zeile und --kv direkt hinter Context Size. Im llama.cpp-Modus sind
+# die Basalt-Zeilen ausgeblendet.
+#
+# --kv: Die Combo-Optionen werden dynamisch aus dem Basalt-Binary-`--help`
+# geparst (command_builder.update_basalt_kv_options); "options" ist die
+# Fallback-Liste (aus dem Engine-Help von Basalt v0.7.0 abgeleitet).
+# --max-running: Sendeverhalten deviation-only (Default 64 = "so viele
+# Läufe, wie das Modell zulässt" — dann wird kein Flag gesendet und das
+# Modell-Default greift). Ein fest gesendeter Wert könnte das
+# Modell-Cap überschreiten; Basalt lehnt das beim Start ab
+# (docs/architecture/batching.md: "a start asking for more slots is
+# refused, naming the model and the limit"). Werte über dem Cap sind
+# also eine bewusste Bedienungs-Entscheidung mit Engine-Fehlermeldung.
+BASELT_PARAM_DEFINITIONS = {
+    "--kv": {
+        "label_key": "param_kv_basalt",
+        "type": "combo",
+        "default": "fp16",
+        "options": ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8"],
+        "tooltip_key": "tooltip_kv_basalt",
+        "insert_after": "-c",
+    },
+    "--max-running": {
+        "label_key": "param_max_running",
+        "type": "slider",
+        "min": 1,
+        "max": 64,
+        "default": 64,
+        "insert_after": "-np",
+        "tooltip_key": "tooltip_max_running",
+    },
+}
+
+
 def get_param_definitions():
     """PARAM_DEFINITIONS mit dynamischen Werten erstellen.
     

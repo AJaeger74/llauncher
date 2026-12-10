@@ -35,6 +35,9 @@ from PyQt6.QtWidgets import (
     QPushButton, QComboBox, QProgressBar, QFileDialog, QMessageBox,
 )
 
+# Shared Basalt helper: model-directory resolution for .basalt downloads
+from basalt_manager import get_basalt_model_directory
+
 # Import i18n gettext function
 try:
     from i18n import I18nManager
@@ -122,6 +125,18 @@ def human_size(nbytes: int) -> str:
     exp = min(int(math.log(nbytes, 1024)), len(units) - 1)
     val = nbytes / (1024 ** exp)
     return f"{val:.2f} {units[exp]}"
+
+
+def _format_duration(seconds: float) -> str:
+    """Dauer kompakt formatieren: '12.3 s', '5 min 7 s', '1 h 5 min'."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, secs = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes} min {secs} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min"
 
 # Vision-encoder architectures that mark a GGUF file as a multimodal
 # projector (mmproj). HF repos name projector files after the encoder
@@ -259,6 +274,9 @@ class HfDownloadWorker(QThread):
         self._signal_emitted = False
         self.result_ok: bool | None = None  # Set in run(); pollable without signals
         self.result_msg = ""
+        # Statistik des letzten erfolgreichen Downloads (Dauer, Session-Bytes,
+        # Gesamtgröße, Ø-Tempo in MB/s) — liest der Dialog nach finished_signal.
+        self.last_stats: dict | None = None
 
     def cancel(self) -> None:
         """Signal the worker to stop as soon as possible.
@@ -333,6 +351,10 @@ class HfDownloadWorker(QThread):
 
         max_retries = 5
         attempt = 0
+        # Dauer/Menge über alle (Retry-)Versuche hinweg — Basis für die
+        # Statistik im Bestätigungsdialog.
+        session_start = time.monotonic()
+        session_bytes = 0
 
         while True:
             # Cancellation wins over everything – never retry a cancelled download.
@@ -430,6 +452,7 @@ class HfDownloadWorker(QThread):
                             fh.write(chunk)
                             fh.flush()
                             bytes_written_this_session += len(chunk)
+                            session_bytes += len(chunk)
 
                             # Recent speed over the last ~3 s of this stream.
                             # Keep at least the two newest samples: on slow
@@ -473,6 +496,16 @@ class HfDownloadWorker(QThread):
                 if partial_path.exists():
                     partial_path.replace(dst)
 
+                # Statistik für die Bestätigung sammeln: Dauer über alle
+                # Versuche, Session-Menge (ohne resumed Rest), Ø-Tempo.
+                duration = max(time.monotonic() - session_start, 0.001)
+                total_bytes = self._total_size or start_pos + session_bytes
+                self.last_stats = {
+                    "duration": duration,
+                    "bytes": session_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_mbs": session_bytes / duration / 1e6,
+                }
                 self._emit_finished(
                     True, gettext("msg_download_complete").format(path=str(dst))
                 )
@@ -561,6 +594,9 @@ class BatchDownloadWorker(QThread):
         self._cancelled = False
         self._current = None  # inner HfDownloadWorker while running
         self._signal_emitted = False
+        # Statistik des erfolgreichen Batch (Dauer, Summe Session-Bytes,
+        # Ø-Tempo in MB/s, Datei-Anzahl) — liest der Dialog nach finished.
+        self.last_stats: dict | None = None
 
     def cancel(self) -> None:
         """Signal the batch (and the inner worker) to stop."""
@@ -572,6 +608,8 @@ class BatchDownloadWorker(QThread):
         try:
             total = len(self.file_paths)
             errors = []
+            batch_start = time.monotonic()
+            total_bytes = 0
             for i, fp in enumerate(self.file_paths):
                 if self._cancelled:
                     self._finish(False, gettext("msg_download_cancelled"))
@@ -602,6 +640,10 @@ class BatchDownloadWorker(QThread):
                     return
                 if not ok:
                     errors.append(f"{fp}: {msg}")
+                else:
+                    inner_stats = getattr(inner, "last_stats", None)
+                    if inner_stats:
+                        total_bytes += inner_stats.get("bytes", 0)
 
             if errors:
                 done = total - len(errors)
@@ -614,6 +656,14 @@ class BatchDownloadWorker(QThread):
                 )
             else:
                 self.progress_percent.emit(100)
+                duration = max(time.monotonic() - batch_start, 0.001)
+                self.last_stats = {
+                    "duration": duration,
+                    "bytes": total_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_mbs": total_bytes / duration / 1e6,
+                    "count": total,
+                }
                 self._finish(
                     True,
                     gettext("msg_batch_complete").format(
@@ -949,15 +999,16 @@ class HfDownloadDialog(QDialog):
         if not hasattr(self, '_files_worker') or self._files_worker.request_id != self._request_counter:
             return
 
-        # Filter to only .gguf files
-        gguf_files = [f for f in files if f["filename"].lower().endswith(".gguf")]
-        if not gguf_files:
-            # Distinguish "repo is empty" from "repo has files but none are GGUF"
-            # (e.g. a PyTorch/safetensors-only release) — the latter is common
-            # and the user needs to know the listing worked.
+        # Filter to model files: .gguf (llama.cpp) and .basalt (Basalt engine)
+        model_files = [f for f in files
+                       if f["filename"].lower().endswith((".gguf", ".basalt"))]
+        if not model_files:
+            # Distinguish "repo is empty" from "repo has files but none are
+            # model files" (e.g. a PyTorch/safetensors-only release) — the
+            # latter is common and the user needs to know the listing worked.
             if files:
                 self.status_label.setText(
-                    gettext("msg_no_gguf_files").format(count=len(files))
+                    gettext("msg_no_model_files").format(count=len(files))
                 )
             else:
                 self.status_label.setText(gettext("msg_no_files_found"))
@@ -968,10 +1019,10 @@ class HfDownloadDialog(QDialog):
 
         # Populate combo box with "filename (size)" entries — name order,
         # so shards like …00001-of-00004… stay in download order
-        self._file_list = gguf_files
+        self._file_list = model_files
         self.file_combo.blockSignals(True)
         self.file_combo.clear()
-        for f in gguf_files:
+        for f in model_files:
             size_str = human_size(f["size_bytes"])
             entry = f"{f['filename']} ({size_str})"
             self.file_combo.addItem(entry, f["filename"])
@@ -1002,6 +1053,13 @@ class HfDownloadDialog(QDialog):
     def _on_file_selected(self):
         """Enable download button when a file is selected."""
         self.download_btn.setEnabled(True)
+        # .basalt: show the Basalt model directory as the target (ask=False —
+        # the directory question happens at download time, not while browsing)
+        filename = str(self.file_combo.currentData() or "")
+        if filename.lower().endswith(".basalt"):
+            basalt_dir = get_basalt_model_directory(None, ask=False)
+            self.target_dir_label.setText(
+                basalt_dir or gettext("msg_basalt_dir_unknown"))
 
     def _update_target_dir_label(self, short_id: str, rel_path: str = ""):
         """Compute and display the target directory for a given short_id.
@@ -1012,6 +1070,13 @@ class HfDownloadDialog(QDialog):
         are appended to the target directory.
         """
         try:
+            # .basalt files go flat into the Basalt model directory (no repo
+            # subdirectory — matches Basalt's `--local-dir models` convention)
+            if rel_path.lower().endswith(".basalt"):
+                basalt_dir = get_basalt_model_directory(None, ask=False)
+                self.target_dir_label.setText(
+                    basalt_dir or gettext("msg_basalt_dir_unknown"))
+                return
             model_dir = self._get_model_directory()
             repo_subdir = short_id.replace("/", "_")
             target_dir = os.path.join(model_dir, repo_subdir)
@@ -1130,15 +1195,25 @@ class HfDownloadDialog(QDialog):
                                 gettext("msg_no_files_found"))
             return
 
-        model_dir = self._get_model_directory()
-        repo_subdir = short_id.replace("/", "_")
-
-        # Avoid double-adding subdir if model_dir already ends with it
-        model_dir_stripped = model_dir.rstrip(os.sep)
-        if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
-            target_dir = model_dir_stripped
+        if file_path.lower().endswith(".basalt"):
+            # .basalt: flat into the Basalt model directory; ask (and save)
+            # the directory if it is not configured yet
+            target_dir = get_basalt_model_directory(self)
+            if not target_dir:
+                # User cancelled the directory question — abort silently
+                self.download_btn.setEnabled(True)
+                self.status_label.setText("")
+                return
         else:
-            target_dir = os.path.join(model_dir, repo_subdir)
+            model_dir = self._get_model_directory()
+            repo_subdir = short_id.replace("/", "_")
+
+            # Avoid double-adding subdir if model_dir already ends with it
+            model_dir_stripped = model_dir.rstrip(os.sep)
+            if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
+                target_dir = model_dir_stripped
+            else:
+                target_dir = os.path.join(model_dir, repo_subdir)
 
         # Subdirectories inside the repo are preserved below target_dir
         dst_path = Path(target_dir) / file_path
@@ -1286,7 +1361,7 @@ class HfDownloadDialog(QDialog):
         self.cdn_speed_label.setVisible(bool(parts))
 
     def _start_batch_download(self):
-        """Start downloading all .gguf files of the current listing."""
+        """Start downloading all model files (.gguf/.basalt) of the listing."""
         text = self.url_edit.text().strip()
         if not text:
             QMessageBox.warning(self, gettext("hf_dl_dialog_title"),
@@ -1304,13 +1379,21 @@ class HfDownloadDialog(QDialog):
             QMessageBox.warning(self, gettext("hf_dl_dialog_title"), str(exc))
             return
 
-        model_dir = self._get_model_directory()
-        repo_subdir = short_id.replace("/", "_")
-        model_dir_stripped = model_dir.rstrip(os.sep)
-        if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
-            base_dir = model_dir_stripped
+        # .basalt files go flat into the Basalt model directory. A mixed
+        # .gguf/.basalt listing does not occur in practice — when .basalt
+        # files are present, the whole batch goes there.
+        if any(f["filename"].lower().endswith(".basalt") for f in self._file_list):
+            base_dir = get_basalt_model_directory(self)
+            if not base_dir:
+                return  # user cancelled the directory question
         else:
-            base_dir = os.path.join(model_dir, repo_subdir)
+            model_dir = self._get_model_directory()
+            repo_subdir = short_id.replace("/", "_")
+            model_dir_stripped = model_dir.rstrip(os.sep)
+            if model_dir_stripped.endswith(os.sep + repo_subdir) or model_dir_stripped == repo_subdir:
+                base_dir = model_dir_stripped
+            else:
+                base_dir = os.path.join(model_dir, repo_subdir)
 
         # Files are grouped under their subdirectories (e.g. UD-Q4_K_XL/)
         files = sorted(self._file_list, key=lambda f: f["filename"])
@@ -1384,25 +1467,49 @@ class HfDownloadDialog(QDialog):
         self.download_btn.setEnabled(True)
         self.batch_btn.setEnabled(True)
         if success:
-            QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
-            # Neu heruntergeladene Dateien mit GGUF Radar scannen (Dialog bleibt offen)
-            self._start_post_download_scan(self._last_batch_files)
+            stats_line = self._stats_line(
+                getattr(self.batch_worker, "last_stats", None)
+                if self.batch_worker else None)
+            text = message + (f"\n\n{stats_line}" if stats_line else "")
+            QMessageBox.information(self, gettext("hf_dl_dialog_title"), text)
+            # Neu heruntergeladene Dateien mit GGUF Radar scannen; ohne Scan
+            # schliesst der Dialog direkt nach der Bestätigung (close_after
+            # schliesst ihn nach dem Scan-Ergebnis).
+            if not self._start_post_download_scan(
+                self._last_batch_files, close_after=True
+            ):
+                self.reject()
         else:
             QMessageBox.critical(self, gettext("hf_dl_dialog_title"), message)
         self.status_label.setText(message)
+
+    def _stats_line(self, stats: dict | None) -> str:
+        """Statistik-Zeile für die Download-Bestätigung (Dauer/Ø-Tempo/Größe).
+
+        Leerer String, wenn keine Statistik vorliegt (z. B. Reconnect-Pfad).
+        """
+        if not stats:
+            return ""
+        size = stats.get("total_bytes") or stats.get("bytes") or 0
+        return gettext("msg_download_stats").format(
+            duration=_format_duration(stats.get("duration", 0.0)),
+            speed=f"{stats.get('speed_mbs', 0.0):.1f}",
+            size=human_size(size),
+        )
 
     # ===================================================================
     # GGUF Radar Nach-Download-Scan
     # ===================================================================
 
     def _start_post_download_scan(self, files: list[str], close_after: bool = False) -> bool:
-        """Scannt neu heruntergeladene GGUF-Dateien mit GGUF Radar.
+        """Scannt neu heruntergeladene Modell-Dateien (.gguf/.basalt).
 
         Nur die neu heruntergeladenen Dateien, nicht den ganzen Model-Ordner.
         Liefert True, wenn ein Scan gestartet wurde (Dialog bleibt bis zum
         Ergebnis offen), sonst False (Dialog darf schliessen).
         """
-        files = [f for f in files if f and f.lower().endswith(".gguf") and os.path.exists(f)]
+        files = [f for f in files if f and os.path.exists(f)
+                 and f.lower().endswith((".gguf", ".basalt"))]
         if not files or not _scan_on_download_enabled():
             return False
 
@@ -1500,7 +1607,10 @@ class HfDownloadDialog(QDialog):
         self.size_label.setVisible(True)
         self.download_btn.setEnabled(True)
         if success:
-            QMessageBox.information(self, gettext("hf_dl_dialog_title"), message)
+            stats_line = self._stats_line(
+                getattr(self.worker, "last_stats", None) if self.worker else None)
+            text = message + (f"\n\n{stats_line}" if stats_line else "")
+            QMessageBox.information(self, gettext("hf_dl_dialog_title"), text)
             # Ask whether to adopt a downloaded mmproj as the current setting
             self._ask_mmproj_adoption()
             # GGUF Radar Scan: bei gestartetem Scan bleibt der Dialog bis zum

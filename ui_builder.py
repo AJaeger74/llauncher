@@ -233,6 +233,9 @@ def build_llauncher_ui(window):
     exe_path_header = QLabel(gettext("lbl_exe_directory"))
     exe_path_header.setAlignment(Qt.AlignmentFlag.AlignVCenter)
     exe_path_header.setStyleSheet("margin-top: 8px;")
+    # Referenz fürs Engine-switching (command_builder.update_engine_param_ui):
+    # im Basalt-Modus wird der Header auf "Basalt directory" umgeschaltet.
+    window.exe_dir_header = exe_path_header
     
     paths_layout.addRow(exe_path_header, exe_row)
     paths_layout.addRow(model_label, model_row)
@@ -268,7 +271,35 @@ def build_llauncher_ui(window):
     params_layout.setHorizontalSpacing(12)
 
     window.param_sliders = {}
+    # Widget-Referenzen pro Parameter-Zeile fuer die Engine-Umschaltung
+    # (command_builder.update_engine_param_ui blendet llama.cpp-only-Zeilen
+    # im Basalt-Modus aus): {"label": Label-Widget, "field": Feld-Widget}.
+    window.param_row_widgets = {}
+    # Build-Reihenfolge: Basalt-eigene Zeilen (BASELT_PARAM_DEFINITIONS)
+    # werden über "insert_after" hinter den jeweiligen llama.cpp-Key
+    # verankert (--kv hinter Context Size, --max-running an die Position
+    # der -np-Zeile). Im Basalt-Modus liegen die ausgeblendeten
+    # llama.cpp-only-Zeilen dazwischen — sichtbar steht --max-running so
+    # zwischen KV Cache und Temperature; im llama.cpp-Modus sind alle
+    # Basalt-Zeilen unsichtbar. Die --kv-Optionen füllt
+    # command_builder.update_basalt_kv_options() dynamisch aus dem
+    # Basalt-Binary-`--help`; config["options"] ist die Fallback-Liste.
+    from params import BASELT_PARAM_DEFINITIONS
+    basalt_rows_by_anchor = {}
+    for basalt_key, basalt_config in BASELT_PARAM_DEFINITIONS.items():
+        anchor = basalt_config.get("insert_after", "-c")
+        basalt_rows_by_anchor.setdefault(anchor, []).append(basalt_key)
+    build_order = {}
     for param_key, config in window.PARAM_DEFINITIONS.items():
+        build_order[param_key] = config
+        for basalt_key in basalt_rows_by_anchor.get(param_key, ()):
+            build_order[basalt_key] = BASELT_PARAM_DEFINITIONS[basalt_key]
+    # Sicherheitsnetz: Anker nicht gefunden (Key umbenannt/entfernt) ->
+    # Basalt-Zeile ans Ende hängen statt sie zu verlieren.
+    for basalt_key, basalt_config in BASELT_PARAM_DEFINITIONS.items():
+        if basalt_key not in build_order:
+            build_order[basalt_key] = basalt_config
+    for param_key, config in build_order.items():
         if config.get("type") == "float_slider":
             # Float-Slider: Ausgelagert nach float_slider_sync.py
             row_widget, slider_dict = create_float_slider(param_key, config)
@@ -289,9 +320,11 @@ def build_llauncher_ui(window):
             
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = slider_dict
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
             
         elif config.get("type") == "combo":
-            # ComboBox für String-Optionen (cache-type-k/v, flash-attn)
+            # ComboBox für String-Optionen (cache-type-k/v, flash-attn,
+            # Basalt-KV --kv)
             combo = QComboBox()
             for opt in config["options"]:
                 combo.addItem(opt)
@@ -313,8 +346,23 @@ def build_llauncher_ui(window):
             if tooltip_key:
                 label.setToolTip(gettext(tooltip_key))
 
-            params_layout.addRow(label, combo)
+            if param_key in BASELT_PARAM_DEFINITIONS:
+                # Basalt-eigene Zeile: Combo in einen Wrapper legen wie die
+                # Slider-Zeilen (_create_slider_row: QWidget + QHBoxLayout
+                # ohne explizite Margins -> Style-Default-Margin 9px).
+                # Nackte Combos sassen 9px weiter links an der Spaltkante —
+                # damit die linke Kante mit Context Size/Temperature & Co.
+                # bündig ist, bekommt das Feld denselben Wrapper.
+                row_widget = QWidget()
+                row_layout = QHBoxLayout(row_widget)
+                row_layout.addWidget(combo)
+                field_widget = row_widget
+            else:
+                field_widget = combo
+
+            params_layout.addRow(label, field_widget)
             window.param_sliders[param_key] = {"combo": combo}
+            window.param_row_widgets[param_key] = {"label": label, "field": field_widget}
         
         elif config.get("type") == "text_input":
             # Einfaches Textfeld (z.B. --host)
@@ -336,6 +384,7 @@ def build_llauncher_ui(window):
 
             params_layout.addRow(label, text_edit)
             window.param_sliders[param_key] = {"edit": text_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": text_edit}
         
         elif config.get("type") == "path_input":
             # Pfad-Eingabe mit Browse-Button (z.B. --slot-save-path)
@@ -372,6 +421,7 @@ def build_llauncher_ui(window):
 
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = {"edit": path_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
         
         elif config.get("type") == "file_input":
             # Datei-Eingabe mit Select/Löschen-Buttons (z.B. benchmark_file_path)
@@ -413,6 +463,7 @@ def build_llauncher_ui(window):
             
             params_layout.addRow(label, row_widget)
             window.param_sliders[param_key] = {"edit": file_edit}
+            window.param_row_widgets[param_key] = {"label": label, "field": row_widget}
         
         elif config.get("type") == "slider":
             # Integer-Slider: Ausgelagert nach float_slider_sync.py
@@ -431,6 +482,13 @@ def build_llauncher_ui(window):
             tooltip_key = config.get("tooltip_key")
             if tooltip_key:
                 label.setToolTip(gettext(tooltip_key))
+            
+            # Label-Referenz merken: beim Engine-Wechsel (llama.cpp <-> Basalt)
+            # schreibt command_builder.update_engine_param_ui() den
+            # Flag-Namen hinter das Label (-c <-> --max-context, ...);
+            # zusaetzlich geht der Verweis in window.param_row_widgets
+            # (unten), damit Basalt-Modus-Zeilen ausgeblendet werden koennen
+            slider_dict["label"] = label
             
             # Sonderfall: -ngl (GPU layers) mit "all" Checkbox
             if param_key == "-ngl":
@@ -473,10 +531,15 @@ def build_llauncher_ui(window):
                 
                 params_layout.addRow(label_widget, row_widget)
                 window.ngl_all_checkbox = ngl_all_checkbox  # Für get_current_args verfügbar
+                # Beim Ausblenden (Basalt-Modus) muss die ganze Label-Zeile
+                # inkl. "all"-Checkbox weg -> label_widget als Referenz.
+                row_label_widget = label_widget
             else:
                 params_layout.addRow(label, row_widget)
+                row_label_widget = label
             
             window.param_sliders[param_key] = slider_dict
+            window.param_row_widgets[param_key] = {"label": row_label_widget, "field": row_widget}
     
     # Separator line for visual separation
     separator = QFrame()
@@ -600,12 +663,13 @@ def build_llauncher_ui(window):
 
     main_layout.addLayout(control_row)
 
-    # ========== STATISTIKEN + PRESET BUTTONS ==========
+    # ========== PRESET BUTTONS + STATISTIKEN ==========
     stats_presets_row = QHBoxLayout()
 
     window.stats_label = QLabel(gettext("stats_label"))
 
-    # VBR Calibrate button (next to stats label)
+    # VBR Calibrate button (hoert zu den Buttons; der GPU-Output steht
+    # rechts davon — s. addWidget-Reihenfolge unten)
     window.vbr_calibrate_btn = QPushButton(gettext("btn_vbr_calibrate"))
     window.vbr_calibrate_btn.setToolTip(gettext("tooltip_vbr_calibrate"))
     window.vbr_calibrate_btn.setFixedWidth(80)
@@ -651,8 +715,8 @@ def build_llauncher_ui(window):
         window.load_running_process_args(show_dialogs=True)
     load_args_btn.clicked.connect(on_load_args)
 
-    presets_layout.addWidget(save_btn)
     presets_layout.addWidget(load_btn)
+    presets_layout.addWidget(save_btn)
     presets_layout.addWidget(run_bench_btn)
     presets_layout.addWidget(run_bench_streaming_btn)
     presets_layout.addWidget(edit_prompt_btn)
@@ -670,25 +734,35 @@ def build_llauncher_ui(window):
     fork_btn.clicked.connect(window.show_fork_dialog)
     presets_layout.addWidget(fork_btn)
 
+    basalt_btn = QPushButton(gettext("btn_basalt"))
+    basalt_btn.setToolTip(gettext("tooltip_basalt"))
+    basalt_btn.clicked.connect(window.show_basalt_dialog)
+    presets_layout.addWidget(basalt_btn)
+
     download_model_btn = QPushButton(gettext("btn_download_model"))
     download_model_btn.setToolTip(gettext("tooltip_download_model"))
     download_model_btn.clicked.connect(window.show_hf_download_dialog)
     presets_layout.addWidget(download_model_btn)
-    
-    presets_layout.addStretch()
 
-    stats_presets_row.addWidget(window.stats_label)
-    stats_presets_row.addWidget(window.vbr_calibrate_btn)
+    scan_models_btn = QPushButton(gettext("btn_scan_models"))
+    scan_models_btn.setToolTip(gettext("tooltip_scan_models"))
+    scan_models_btn.clicked.connect(window.scan_model_files)
+    presets_layout.addWidget(scan_models_btn)
+
+    # Buttons links, GPU-Output rechts davon: Das GPU-Label steht als
+    # letztes Widget in der Zeile, dahinter folgt der Stretch. Ändert
+    # sich die Label-Breite (andere GPU-Werte, CX-Suffix kommt/geht),
+    # puffert der Stretch — die Button-Positionen bleiben stabil.
     stats_presets_row.addWidget(presets_frame)
+    stats_presets_row.addWidget(window.vbr_calibrate_btn)
+    stats_presets_row.addWidget(window.stats_label)
+    stats_presets_row.addStretch(1)
 
     main_layout.addLayout(stats_presets_row)
 
     # ========== BENCHMARK ERGEBNISSE (volle Breite, ganz unten) ==========
     bench_frame = QFrame()
     bench_layout = QVBoxLayout(bench_frame)
-
-    bench_label = QLabel(gettext("label_bench_results"))
-    bench_label.setFont(QFont("Monospace", 9))
 
     window.bench_table = QTableWidget()
     window.bench_table.setColumnCount(9)
@@ -753,10 +827,9 @@ def build_llauncher_ui(window):
     window.bench_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     window.bench_table.customContextMenuRequested.connect(window.show_bench_context_menu)
 
-     # ========== EXPORT BUTTON ==========
+    # ========== EXPORT BUTTON ==========
     export_btn = QPushButton(gettext("btn_export"))
     export_btn.setStyleSheet("QPushButton { background-color: #0078d7; color: white; padding: 6px; border-radius: 3px; } QPushButton:hover { background-color: #006cc1; }")
-    export_btn.setMaximumWidth(120)
     
     def on_export():
         from PyQt6.QtWidgets import QFileDialog
@@ -803,9 +876,11 @@ def build_llauncher_ui(window):
                                gettext("msg_benchmark_exported_body").format(path=file_path))
 
     export_btn.clicked.connect(on_export)
-    
-    bench_layout.addWidget(export_btn, stretch=0)
-    bench_layout.addWidget(bench_label)
+
+    # AlignLeft statt frueherer MaximumWidth(120): der Laenger-Text
+    # "Export Benchmark Results" passt sich der SizeHint an, ohne dass
+    # der Button ueber die volle Frame-Breite gezogen wird.
+    bench_layout.addWidget(export_btn, stretch=0, alignment=Qt.AlignmentFlag.AlignLeft)
     bench_layout.addWidget(window.bench_table, stretch=1)
     main_layout.addWidget(bench_frame)
 
@@ -814,6 +889,11 @@ def build_llauncher_ui(window):
 
     # ========== GPU-MONITOR SOFORT STARTEN ==========
     window.gpu_monitor = GPUMonitor()
+    # _window muss bei der Erstellung gesetzt werden: Engine-Erkennung
+    # (Basalt- vs. llama.cpp-/slots-Parsing) und Host/Port-Auflösung lesen
+    # den Window-Zustand darüber. Ohne Verdrahtung bleibt _is_basalt()
+    # falsch und der llama.cpp-Parser liest Basalt-Payloads leer aus.
+    window.gpu_monitor._window = window
     window.gpu_monitor.gpu_update.connect(lambda data: window.update_gpu_display(data))
     window.gpu_monitor.start()
 
@@ -840,7 +920,10 @@ def setup_timers_and_load(window):
     try:
         window.find_executables()
     finally:
-        pass
+        # Signale wieder freigeben — sonst ist on_exe_changed fuer den
+        # restlichen Lebenszyklus tot (manueller Exe-Wechsel in der Combo
+        # lost dann Config-Save, Cache-Type-Update und Modus-Schalt aus)
+        window.exe_combo.blockSignals(False)
     
     # Gespeicherte Binary aus Config selektieren (muss NACH find_executables passieren,
     # weil erst dann Items in der ComboBox sind)
@@ -881,6 +964,12 @@ def setup_timers_and_load(window):
     
     # Model dropdown neu laden
     window.update_model_dropdown()
+    
+    # Panel-Modus an die (aus Config gewählte) Engine anpassen — eine
+    # gespeicherte basalt-Auswahl in der Combo schaltet so direkt in den
+    # Basalt-Modus (Labels/Zeilen/Header/Verzeichnis-Feld).
+    from command_builder import update_engine_param_ui
+    update_engine_param_ui(window)
     
     # Benchmark-Datei aus Config laden und ins UI-Feld setzen
     try:

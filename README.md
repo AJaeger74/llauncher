@@ -1,18 +1,44 @@
-# llauncher – GUI for llama.cpp
+# llauncher – GUI for llama.cpp & Basalt
 
-A mixer-style launcher for controlling llama.cpp with presets, benchmarking, GPU monitoring, and multi-fork management.
+A mixer-style launcher for controlling llama.cpp and Basalt inference engines with presets, benchmarking, GPU monitoring, and multi-fork management.
 ![Llaunchy](llauncher.png)
 
 ## Features
 
 ◆ **Hugging Face Model Download**
-Download GGUF models directly from Hugging Face Hub:
+Download GGUF and Basalt (.basalt) models directly from Hugging Face Hub:
 - Use full URL or author/reponame syntax for interactive selection
 - Browse and search model repositories
 - Progress bar with percentage display
 - Cancel mid-download (keeping partial file for resuming later)
 - Overwrite confirmation for existing local files
 - Target directory preview before download starts
+- `.basalt` packs download flat into the Basalt model directory
+  (`basalt_model_directory` in `config.json`; asked on first use)
+- On success, a confirmation dialog shows duration, average speed, and
+  size (single and batch); the download dialog closes afterwards (or
+  after the GGUF radar scan result, if a scan was started)
+- The post-download security scan covers `.basalt` packs too
+  (`basalt_scan.py`): structural integrity (truncation, EOF overlay,
+  zero-padding between sections), quick SHA-256 verification of the
+  text/meta sections, and chat-template AST analysis — same verdict
+  dialog as GGUFs, plus an on-demand full hash verification of all
+  sections ("Volle Integritätsprüfung" in the verdict dialog)
+- Existing model files can be re-scanned on demand: the "Modelle scannen"
+  button opens a multi-select file dialog (.gguf/.basalt) and runs the same
+  scan pipeline (magic dispatch) behind a cancellable progress dialog
+- The scan report ends with the pack's provenance: every recorded
+  source file (path, size, fingerprint) and the checkpoint config
+  sha256 — for reference only. The original shards are not kept
+  locally and Basalt does not publish its source fingerprints online,
+  so there is nothing to verify them against.
+
+Runtime red-teaming is deliberately NOT integrated: a running server
+can be probed externally with promptfoo, e.g. `npx promptfoo redteam`
+against `http://localhost:8080`. The static file scan catches template
+injection deterministically before the weights reach the engine —
+red-team frameworks test the wrong layer (loaded model behavior, not
+file contents).
 
 ◆ **Fork Manager**
 Clone, build, and switch between different llama.cpp forks without leaving the GUI:
@@ -61,6 +87,16 @@ Free-text field for external/unmanaged CLI parameters not covered by the built-i
 - Saved and restored with presets, with backward-compatibility for old presets
 - Auto-strips rich text formatting on paste
 - Live-updates the debug command line preview
+
+◆ **Basalt Engine Support**
+A second inference engine next to llama.cpp (Basalt v0.7.0):
+- Automatic detection of `.basalt` model files (BASALTMF container, not GGUF) and of executables named `basalt`
+- Basalt-mode parameter panel: native flag labels (`--max-context`, `--temperature`, ...), llama.cpp-only rows hidden, sampling sliders wired to Basalt flags (sent only on deviation from default)
+- `basalt serve <model> --python <venv>` command building; install root derived from the model path or from the `basalt_path` config key
+- Install/update dialog ("Basalt installieren/aktualisieren"): clones and builds Basalt into an empty target directory, or updates an existing git installation there (pull + build); Git URL and build command are stored in `~/.llauncher/basalt.json`; `<root>/models` is symlinked to the shared `.basalt` model directory (`basalt_model_directory`) so several installations share the model files
+- Server log tailing (`~/.llauncher/server.log`) and adoption of externally started Basalt servers
+- Basalt-aware `/slots` monitoring (multi-slot aggregation, held-context occupancy) and HTTP benchmarks with `reasoning_effort`
+- Full llama.cpp ↔ Basalt parameter mapping and status: see `BASALT-PLAN.md`
 
 ◆ **Settings Dialog**
 - Theme toggle (light / dark)
@@ -158,6 +194,145 @@ The smoke test is headless (offscreen) and platform-neutral; it is not a
 full macOS verification — that would need a manual run with a small GGUF
 model on a Mac.
 
+## Basalt Engine
+
+llauncher supports Basalt (v0.7.0) as a second inference engine next to llama.cpp.
+Full status and the llama.cpp ↔ Basalt parameter mapping: `BASALT-PLAN.md`.
+
+### Setup and Detection
+
+- Basalt models are `.basalt` files — a BASALTMF container with a JSON `meta`
+  section (including the model's real trained context length), not GGUF. The
+  model dropdown contains both `.gguf` and `.basalt` files.
+- Expected installation layout (the root is derived from the model path):
+
+```
+<root>/bin/basalt            Engine launcher
+<root>/models/NAME.basalt    Model files
+<root>/.venv/bin/python3     Venv python (used for --python)
+```
+
+- Alternatively, set `basalt_path` in `~/.llauncher/config.json` (accepts the
+  binary or the installation root). Fallback: `basalt` from PATH.
+- Basalt presets store the installation root under `basalt_path` instead of
+  `llama_cpp_path` (the GUI directory field switches to "Basalt directory"
+  in Basalt mode; re-saving a preset migrates the key).
+- Basalt mode activates when the selected model ends in `.basalt` or the
+  selected executable is named `basalt`.
+
+### Installation / Update via GUI
+
+The "Basalt installieren/aktualisieren" button opens the Basalt manager
+dialog (`basalt_manager.py`):
+
+- The chosen target directory becomes the install root (the layout
+  `resolve_basalt` expects: `<root>/bin/basalt`, `<root>/serve/`,
+  `<root>/.venv/`).
+- Missing or empty target → Basalt is cloned from its git repo into that
+  directory and built locally (cmake, editable build command).
+- Existing git repo there → update only: `git pull` + rebuild (the build
+  step is asked for separately, like the fork manager).
+- Installation without a git repo (e.g. a release archive) → the dialog
+  reports that a git-based update is not possible and leaves the
+  directory untouched.
+- The Git URL (default `https://github.com/jesdga95/basalt`) and the last
+  build command are stored in `~/.llauncher/basalt.json`; the file is
+  created on first use of the dialog if it does not exist yet.
+- `.basalt` model files live in one shared directory per user (config key
+  `basalt_model_directory`, asked on first use — the Hugging Face download
+  dialog offers `.basalt` packs too). After cloning, `<root>/models`
+  becomes a symlink to that directory, so several Basalt installations
+  share the same model files instead of duplicating them. A real
+  `models/` directory with content is never touched.
+- After a successful build the installation can be adopted as the active
+  Basalt directory (`basalt_path` in `config.json`): the `basalt` binary
+  then also appears under "Detected executables" and the GUI switches to
+  Basalt mode (labels, Basalt-only rows, directory field).
+
+### Command Shape
+
+```
+basalt serve <root>/models/NAME.basalt --python <root>/.venv/bin/python3 [server flags]
+```
+
+The model is a positional argument — never `-m`/`--model`.
+
+### Parameter Panel in Basalt Mode
+
+- Labels show Basalt's own flag names: Context Size → `--max-context`,
+  Temperature → `--temperature`, Repeat Penalty → `--repetition-penalty`
+  (`--top-p`, `--top-k`, `--min-p` share their names in both engines).
+- llama.cpp-only rows are hidden: `-n`, `-t`, `-b`, `-ngl`, `--flash-attn`,
+  `--slot-save-path`, `--cache-type-k/v`, `-np`.
+- Sampling sliders are wired: values deviating from the default are sent as
+  Basalt flags; sliders at their default send nothing, so Basalt's model-file
+  defaults stay in effect.
+- `-np` is deliberately NOT mapped to `--max-running`: llama.cpp divides `-c`
+  by `-np`, while Basalt's `--max-context` is per conversation (slots come
+  from a KV pool that grows with the conversation). Basalt concurrency is
+  configured through the custom-commands field.
+- The directory field switches to **Basalt directory** and shows the Basalt
+  install root (from `basalt_path`, else derived from the model path; the
+  binary lives at `<root>/bin/basalt`). Browse in Basalt mode selects the
+  install root and stores it as `basalt_path`.
+- A dedicated **KV Cache** combo (`--kv`) lists the KV formats the Basalt
+  binary supports (parsed from its `--help`; fallback: `fp16`, `int8`,
+  `nvfp4`, `q4_0`, `k8v4`, `k8v5`, `fp8`). The value is sent only when it
+  deviates from the default `fp16`, so each pack's own KV defaults stay in
+  effect. Presets carry it in `params`; loading a preset whose
+  custom-commands field has `--kv`, or adopting a running server, routes
+  the value into the combo.
+- A **Max Running** slider (`--max-running`, range 1–64) sits at the
+  position of the `-np` row. Default 64 means "as many concurrent runs as
+  the model allows" and sends no flag; any other value is sent as
+  `--max-running`. Basalt refuses a start that asks for more slots than
+  the model's cap (the error names model and limit), so values above it
+  are a deliberate choice. Presets carry it in `params`; adopting a
+  running server or loading a legacy preset routes the value into the
+  slider.
+
+### Custom-Commands Convention
+
+Basalt tuning flags go in the Custom-Commands field — server flags only
+(see `BASALT-PLAN.md`):
+
+```
+--port 8080
+--ple-io ram
+--vision dynamic
+--alias mymodel
+```
+
+Do not copy engine-child flags from the process line (`--serve`, `--grammar`,
+`--gpu`, ...) — the server spawns and manages the engine itself and passes
+grammar enforcement on by default. KV is a single combined flag in Basalt
+(`--kv`), not per-tensor `--cache-type-k/v` — the Basalt-mode panel has a
+dedicated KV combo for it. `--max-running` has a dedicated slider (see
+above); a `--kv` or `--max-running` entry in this field only takes effect
+while the matching widget sits at its default. Entries for
+slider/combo-supplied flags (`--max-context`, sampling, `--kv`,
+`--max-running`) are deduped in favor of the widget value.
+
+### Monitoring, Logs, Benchmarks
+
+- `/slots` polling is Basalt-aware: its own field schema (`prompt_tokens`,
+  `generated`, `ctx_used`), aggregated over all concurrency slots; the CX
+  display includes context held by idle slots. The parse branch is decided by
+  payload schema, not UI state — an externally started Basalt server works
+  without a `.basalt` model selected.
+- Host/port for `/slots` resolves from the custom-commands field (`--port`,
+  `--host`), default `localhost:8080`.
+- Server output goes to `~/.llauncher/server.log` (file-based; survives GUI
+  close). Externally started Basalt servers are detected via "Check Process"
+  and adopted; "Load Process Args" routes their `--max-context` to the
+  Context Size slider and sets `basalt_path`.
+- Benchmarks use `/v1/chat/completions` with `reasoning_effort` (default
+  `max` for Basalt models — Basalt's `/v1/completions` has no thinking
+  support). Generation TPS comes from the server's `timings` block.
+
+Verified on Linux; macOS behavior is untested (documented limitation in
+`BASALT-PLAN.md`).
+
 ## File Structure
 
 ```
@@ -166,16 +341,23 @@ model on a Mac.
 ~/.llauncher/         # Configuration and presets
 ├── config.json       # Paths and last settings
 ├── presets.json      # Saved presets
-└── benchmarks.json   # Benchmark results
+├── benchmarks.json   # Benchmark results
+└── server.log        # Output of the last launched server; the child owns
+                      # the fd, so it survives closing the GUI. The debug
+                      # console tails it while the GUI is open; after a GUI
+                      # restart it also replays + follows the log of an
+                      # adopted still-running server — but only while a
+                      # Basalt/llama-server process holds the file open.
 
 ./                      # Project directory
-├── llauncher.py              # Main window (~2184 lines)
+├── llauncher.py              # Main window (~2712 lines)
 ├── ui_builder.py             # Declarative UI construction
 ├── ui_helpers.py             # Text append, formatting utilities
 ├── ui_persistence.py         # Window geometry + splitter state
-├── command_builder.py        # CLI arg assembly + param change signals
+├── command_builder.py        # CLI arg assembly (both engines) + param change signals
 ├── params.py                 # Parameter definitions and types
 ├── gguf_utils.py             # GGUF parsing, CPU detection, model info
+├── basalt_utils.py           # .basalt (BASALTMF) meta parsing, context length
 ├── storage.py                # JSON I/O for config/presets/benchmarks
 ├── preset_manager.py         # Preset dialogs (save/load/benchmark rating)
 ├── gpu_monitor.py            # GPUMonitor QThread with nvidia-smi polling
@@ -186,6 +368,7 @@ model on a Mac.
 ├── float_slider_sync.py      # DirectClickSlider + Float/Integer Slider Creation
 ├── help_parser.py            # Dynamic parameter extraction from llama-server --help
 ├── fork_manager.py           # Clone/build/switch llama.cpp forks
+├── basalt_manager.py         # Basalt install/update dialog (clone+build / pull+build)
 ├── settings_dialog.py        # Theme, language, path settings
 ├── chat_templates.py         # Model-specific chat templates for benchmarks
 ├── http_benchmark_thread.py  # HTTP streaming benchmark QThread
@@ -195,6 +378,7 @@ model on a Mac.
 ├── model_info_fetcher.py     # Running model info via HTTP API
 ├── test_vram_calibration.py  # VRAM estimation calibration tests
 ├── test_launch_cmds.py       # Launch-Command smoke test (offscreen)
+├── test_basalt_manager.py    # Basalt-Manager-Tests (Zustand, basalt.json, Dialog)
 ├── verify_estimate.py        # Quick VRAM estimate verification script
 ├── i18n.py                   # I18nManager + gettext system
 ├── i18n_util.py              # Language helpers (auto-detect, defaults)
@@ -221,7 +405,7 @@ For vision models:
 - **GPU Monitoring**: nvidia-smi (NVIDIA-only)
 - **Process Management**: QThread with multi-signal shutdown (SIGINT→SIGTERM→SIGKILL)
 - **Styling**: Qt Style Sheet (QSS)
-- **Modularized**: ~11280 lines total across 28 modules; `llauncher.py` acts as orchestrator (~2184 lines)
+- **Modularized**: ~15300 lines total across 29 modules; `llauncher.py` acts as orchestrator (~2750 lines)
 - **Signal Handling**: Custom `object` type signals to avoid PyQt6 32-bit int truncation on large value emissions (progress sizes)
 - **i18n**: JSON-based translation system with lazy loading and runtime language switching
 - **Chat Templates**: Automatic template formatting per model family to prevent generation collapse during benchmarks

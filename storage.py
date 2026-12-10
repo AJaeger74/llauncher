@@ -181,7 +181,8 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window: llauncher Instanz
         preset: Dict mit Preset-Daten (llama_cpp_path, params, etc.)
     """
-    from gguf_utils import read_gguf_context_length, check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
+    from gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
+    from basalt_utils import read_model_context_length
 
     # Flag: verhindern dass on_model_selected() den Context-Size Slider überschreibt
     window.loading_preset = True
@@ -190,14 +191,24 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     if hasattr(window, 'mmproj_line'):
         window.mmproj_line.setText("")
 
-    # Pfade setzen (volle Pfade!)
-    llama_path = preset.get("llama_cpp_path", str(Path.home() / "llama.cpp"))
-    
-    window.llama_cpp_path = llama_path
-    
-    # UI-Textfelder aktualisieren
-    if Path(llama_path).exists():
-        window.exe_line.setText(llama_path)
+    # Pfade setzen (volle Pfade!). Basalt-Presets tragen den
+    # Installations-Root unter `basalt_path` statt `llama_cpp_path` —
+    # dann bleibt llama_cpp_path unangetastet (es gehört zum
+    # llama.cpp-Modus). Die Anzeige im Directory-Feld setzt am Ende
+    # update_engine_param_ui() (Basalt-Root aus basalt_path/Modellpfad).
+    preset_basalt_path = preset.get("basalt_path")
+    preset_model = str(preset.get("selected_model", "") or "")
+    if preset_basalt_path or preset_model.lower().endswith(".basalt"):
+        if preset_basalt_path:
+            window.basalt_path = preset_basalt_path
+    else:
+        llama_path = preset.get("llama_cpp_path", str(Path.home() / "llama.cpp"))
+
+        window.llama_cpp_path = llama_path
+
+        # UI-Textfelder aktualisieren
+        if Path(llama_path).exists():
+            window.exe_line.setText(llama_path)
     
     model_dir = preset.get("model_directory", str(Path.home() / "models"))
     if Path(model_dir).exists():
@@ -205,7 +216,15 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window.model_line.setText(model_dir)
 
     # Dropdowns neu füllen (benutzt jetzt das korrekte window.model_directory)
-    window.find_executables()
+    # Signale blockiert: on_exe_changed darf beim Preset-Load nicht
+    # dazwischenfunkt (der erste Combo-Eintrag würde sonst selected_executable
+    # in der Config überschreiben); die Preset-Eigen-Logik selektiert den
+    # Eintrag gleich darunter (blockiert) und refreshed die Cache-Typen selbst.
+    window.exe_combo.blockSignals(True)
+    try:
+        window.find_executables()
+    finally:
+        window.exe_combo.blockSignals(False)
     window.update_model_dropdown()
     
     # Preset -c Wert auslesen (für Slider-Maximum-Berechnung)
@@ -287,10 +306,11 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                 break
 
         if idx >= 0:
-            # GGUF-Kontextlänge lesen und Slider-Maximum VOR dem Parameter-Loop setzen
-            # (verhindert dass Qt den Wert clampt wenn setValue() aufgerufen wird)
-            ctx_length = read_gguf_context_length(selected_model)
-            # Wenn Preset ein höheres -c definiert als GGUF-Maximum, Slider-Max auf Preset-Wert heben
+            # Kontextlänge lesen (GGUF oder Basalt) und Slider-Maximum VOR dem
+            # Parameter-Loop setzen (verhindert dass Qt den Wert clampt wenn
+            # setValue() aufgerufen wird)
+            ctx_length = read_model_context_length(selected_model)
+            # Wenn Preset ein höheres -c definiert als Modell-Maximum, Slider-Max auf Preset-Wert heben
             if ctx_length and ctx_length > 0 and "-c" in window.param_sliders:
                 effective_max = max(ctx_length, preset_c) if preset_c else ctx_length
             else:
@@ -338,7 +358,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # Wenn ein Modell ausgewählt ist, ctx_size Slider Maximum aktualisieren
     # (MUSS vor dem params-Loop passieren, damit Slider-Wert nicht geclampt wird)
     if preset.get("selected_model") and Path(preset["selected_model"]).exists():
-        ctx_length = read_gguf_context_length(preset["selected_model"])
+        ctx_length = read_model_context_length(preset["selected_model"])
         sys.stderr.write(f"[preset] loaded model context_length: {ctx_length}\n")
         if ctx_length and ctx_length > 0:
             slider_data = window.param_sliders.get("-c")
@@ -372,7 +392,14 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         if param_key not in window.param_sliders:
             continue
             
-        config = window.PARAM_DEFINITIONS[param_key]
+        config = window.PARAM_DEFINITIONS.get(param_key)
+        if config is None:
+            # Basalt-eigene Parameter (z.B. das KV-Combo --kv) stehen nicht
+            # in PARAM_DEFINITIONS, sondern in BASELT_PARAM_DEFINITIONS.
+            from params import BASELT_PARAM_DEFINITIONS
+            config = BASELT_PARAM_DEFINITIONS.get(param_key)
+        if config is None:
+            continue
         
         if config.get("type") == "float_slider":
             # Float-Slider: Wert aus Edit-Widget setzen
@@ -435,6 +462,45 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
         custom_text = preset.get("custom_commands", "")
         window.custom_cmd_edit.setText(custom_text)
+
+    # Basalt: Widget-Werte aus custom_commands spiegeln (alte Presets
+    # tragen --kv/--max-running nur im Custom-Commands-Feld, nicht in
+    # params). Preset-params haben Vorrang — die wurden schon im Loop
+    # oben applied. Beim Start gewinnt der Widget-Wert (Dedupe
+    # BASELT_MANAGED_FLAGS), die Anzeige entspricht damit dem echten
+    # Verhalten.
+    try:
+        if preset_model.lower().endswith(".basalt"):
+            from command_builder import _parse_custom_commands_text
+            custom_tokens = _parse_custom_commands_text(preset.get("custom_commands", ""))
+            preset_params = preset.get("params", {})
+            # --kv (Combo)
+            if "--kv" not in preset_params and "--kv" in custom_tokens:
+                kv_idx = custom_tokens.index("--kv")
+                if kv_idx + 1 < len(custom_tokens):
+                    combo_data = window.param_sliders.get("--kv")
+                    combo = combo_data.get("combo") if isinstance(combo_data, dict) else None
+                    if combo is not None:
+                        kv_value = custom_tokens[kv_idx + 1]
+                        if combo.findText(kv_value) >= 0:
+                            combo.blockSignals(True)
+                            try:
+                                combo.setCurrentText(kv_value)
+                            finally:
+                                combo.blockSignals(False)
+            # --max-running (Slider)
+            if "--max-running" not in preset_params and "--max-running" in custom_tokens:
+                mr_idx = custom_tokens.index("--max-running")
+                if mr_idx + 1 < len(custom_tokens):
+                    mr_data = window.param_sliders.get("--max-running")
+                    mr_slider = mr_data.get("slider") if isinstance(mr_data, dict) else None
+                    if mr_slider is not None:
+                        try:
+                            mr_slider.setValue(int(custom_tokens[mr_idx + 1]))
+                        except (TypeError, ValueError):
+                            pass
+    except Exception:
+        pass
     
     # Splitter-Sizes aus Preset laden (falls vorhanden)
     if 'splitter_sizes' in preset:
@@ -457,3 +523,14 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
 
     # Flag zurücksetzen – on_model_selected() darf ab jetzt wieder normal arbeiten
     window.loading_preset = False
+
+    # Safety-Net: Parameter-Panel an die Preset-Engine anpassen. Falls
+    # on_model_selected_from_index() schon gefeuert hat (Modell im
+    # Dropdown), ist der Call idempotent; ohne Treffer im Dropdown bleibt
+    # er sonst ungetriggert (z.B. Basalt-Modell nicht in der GGUF-Liste).
+    try:
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        update_engine_param_ui(window)
+        update_basalt_kv_options(window)
+    except Exception:
+        pass

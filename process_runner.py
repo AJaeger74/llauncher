@@ -1,14 +1,99 @@
 #!/usr/bin/env python3
 """Process management and inspection for llauncher"""
 
+import codecs
 import os
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 import shlex
 import psutil
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
+
+
+# Poll interval (seconds) while tailing the server log for the debug console
+LOG_TAIL_POLL_S = 0.25
+
+# Max bytes of existing log content replayed when adopting an already-running
+# server; anything older is skipped and only new lines are followed.
+LOG_TAIL_BACKREAD_BYTES = 256 * 1024
+
+
+class ServerLogTailer(QThread):
+    """Tails a server log file into the debug console.
+
+    Complements ProcessRunner's own tailing for the case where the launcher
+    did not start the server: after a GUI restart, the previously started
+    Basalt/llama-server keeps running (detached) and keeps logging to
+    ~/.llauncher/server.log. check_existing_process() adopts it, and this
+    tailer replays its recent content (last LOG_TAIL_BACKREAD_BYTES, ending
+    at a line boundary) and then follows it live until stop() is called.
+    """
+    output_signal = pyqtSignal(str)
+
+    def __init__(self, path, poll_s: float = LOG_TAIL_POLL_S):
+        super().__init__()
+        self._path = Path(path)
+        self._poll_s = poll_s
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        """Wake the poll loop; run() finishes within one poll interval."""
+        self._stop_event.set()
+
+    def run(self):
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        partial = ""
+        offset = 0
+        try:
+            reader = open(self._path, "rb")
+        except OSError:
+            return
+        try:
+            # Replay recent history first: jump backread bytes behind EOF
+            # and drop the partial line at the jump target.
+            try:
+                size = reader.seek(0, os.SEEK_END)
+                if size > LOG_TAIL_BACKREAD_BYTES:
+                    reader.seek(size - LOG_TAIL_BACKREAD_BYTES)
+                    reader.readline()
+                    offset = reader.tell()
+                else:
+                    reader.seek(0)   # size probe moved us to EOF; start over
+            except OSError:
+                pass
+            while not self._stop_event.is_set():
+                data = reader.read()
+                if data:
+                    offset += len(data)
+                    lines = (partial + decoder.decode(data)).split("\n")
+                    partial = lines.pop()
+                    for line in lines:
+                        self.output_signal.emit(line.strip())
+                else:
+                    # Nothing new: notice truncation underneath us (e.g. a
+                    # fresh internal launch) and start over. Only catches
+                    # truncations that a poll observes before new data pushes
+                    # the size past the old offset — the GUI lifecycle stops
+                    # this tailer before any internal launch, so the gap is
+                    # theoretical.
+                    try:
+                        if os.fstat(reader.fileno()).st_size < offset:
+                            reader.seek(0)
+                            offset = 0
+                            partial = ""
+                            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                    except OSError:
+                        break
+                self._stop_event.wait(self._poll_s)
+            tail = partial + decoder.decode(b"", final=True)
+            if tail.strip():
+                self.output_signal.emit(tail.strip())
+        finally:
+            reader.close()
+            self.quit()
 
 
 class ProcessRunner(QThread):
@@ -21,39 +106,89 @@ class ProcessRunner(QThread):
         self.workdir = workdir
         self._process = None
         self.stop_requested = False
+        self._detach_event = threading.Event()
+        self._log_path = None
 
     def start(self):
         """Start the process. Delegates to QThread's native threading."""
         super().start()
 
     def run(self) -> None:
-        """Run the actual process in QThread's execution thread."""
+        """Run the actual process in QThread's execution thread.
+
+        stdout/stderr go to ~/.llauncher/server.log — NOT to a GUI-owned
+        pipe. The child holds its own fd, so detaching at GUI close
+        (force_exit) cannot break its output: with the old pipe setup the
+        read end died with the GUI and Basalt's per-request progress logs
+        then hit a BrokenPipeError, aborting every chat stream ("Stream
+        connection lost ... session is gone") while the server was still
+        running. The file is tailed here for the debug console and doubles
+        as a post-mortem log of the last launch."""
+        log_file = None
+        try:
+            # Resolved at call time (not module level) so tests that patch
+            # Path.home keep the log inside their isolated home.
+            log_dir = Path.home() / ".llauncher"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            self._log_path = log_dir / "server.log"
+            log_file = open(self._log_path, "wb")   # truncate: log of the last launch
+        except OSError as e:
+            self.output_signal.emit(f"WARNING: server log not writable ({e}); output not captured")
+            self._log_path = None
+
         try:
             self._process = subprocess.Popen(
                 self.args,
-                stdout=subprocess.PIPE,
+                stdout=log_file if log_file is not None else subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 cwd=self.workdir,
-                bufsize=1,
                 start_new_session=True,
             )
         except Exception as e:
             self.output_signal.emit(f"ERROR: {e}")
             self.finished_signal.emit(-1)
             return
+        finally:
+            if log_file is not None:
+                # The child inherited its own fd; closing our copy is what
+                # lets the log survive GUI teardown untouched.
+                log_file.close()
 
+        # Tail the log file until the child exits or we detach.
+        reader = None
+        if self._log_path is not None:
+            try:
+                reader = open(self._log_path, "rb")
+            except OSError:
+                reader = None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        partial = ""
         try:
             while True:
-                if self._process is None or self._process.poll() is not None:
+                proc = self._process
+                if proc is None:
+                    break                       # detached via force_exit()
+                data = reader.read() if reader is not None else b""
+                if data:
+                    lines = (partial + decoder.decode(data)).split("\n")
+                    partial = lines.pop()       # last piece may be incomplete
+                    for line in lines:
+                        self.output_signal.emit(line.strip())
+                if proc.poll() is not None:
+                    # Child exited: one more read for its final buffered bytes.
+                    if reader is not None:
+                        data = reader.read()
+                        if data:
+                            lines = (partial + decoder.decode(data)).split("\n")
+                            partial = lines.pop()
+                            for line in lines:
+                                self.output_signal.emit(line.strip())
                     break
-                line = self._process.stdout.readline()
-                if not line:
-                    break
-                if line:
-                    self.output_signal.emit(line.strip())
+                self._detach_event.wait(LOG_TAIL_POLL_S)
+            tail = partial + decoder.decode(b"", final=True)
+            if tail.strip():
+                # trailing line without newline (readline() returned it too)
+                self.output_signal.emit(tail.strip())
 
             if self._process:
                 returncode = self._process.wait()
@@ -65,9 +200,11 @@ class ProcessRunner(QThread):
             self.output_signal.emit(f"ERROR: {e}")
             self.finished_signal.emit(-1)
         finally:
+            if reader is not None:
+                reader.close()
             # Garantiert dass QThread-EventLoop gestoppt wird, bevor
             # run() zurückkehrt und das QThread-Objekt zerstört wird.
-            # Verhindert "QThread: Destroyed while thread is still running"
+            # Verhindert "QThread: Destroyed while thread is still running".
             self.quit()
 
     def get_pid(self):
@@ -113,18 +250,20 @@ class ProcessRunner(QThread):
         return False
 
     def force_exit(self):
-        """Detach from the process — don't kill it, just close our pipes."""
+        """Detach from the process — don't kill it.
+
+        The child's stdout/stderr point at ~/.llauncher/server.log (its own
+        fd), not at a GUI-owned pipe: there is nothing to break, the child
+        keeps logging after we let go. Just wake the tail loop and drop the
+        reference so run() finishes without an error code.
+
+        stop_requested marks the -2 finish as intentional: the GUI's
+        on_process_finished guard then skips the crash dialog + auto-restart
+        (which would loop forever — the detached server still holds the port,
+        so every restart attempt dies with a bind error)."""
+        self.stop_requested = True
+        self._detach_event.set()
         if self._process and self._process.poll() is None:
-            # Close stdout to unblock readline() — need to close the file descriptor
-            try:
-                if self._process.stdout:
-                    # Close the underlying fd to force EOF on next read
-                    fd = self._process.stdout.fileno()
-                    os.close(fd)
-                    self._process.stdout = None
-            except Exception:
-                pass
-            
             # Clear reference so run() loop sees None immediately
             self._process = None
 
@@ -138,15 +277,28 @@ class ProcessRunner(QThread):
 
 
 def find_llama_processes():
-    """Find server executables, not shells mentioning them in arguments."""
+    """Find running server processes (llama-server or Basalt serve.server).
+
+    Basalt: `basalt serve` re-exect as `python -m serve.server ...` — that
+    process owns the HTTP API and the --port/--alias flags. The engine child
+    (`basalt --serve --model ... --vision ...`) is a subprocess of the server
+    and is deliberately NOT matched: adopting it would parse engine flags as
+    server parameters (Load Process Args) and miss --port/--alias entirely.
+    Shells mentioning a server in their arguments are not matched either.
+    """
     pids = []
     try:
         for process in psutil.process_iter(['pid', 'name', 'cmdline']):
             try:
                 info = process.info
                 args = info['cmdline'] or []
-                executable = Path(args[0]).name if args else info['name']
+                if not args:
+                    continue
+                executable = Path(args[0]).name
                 if executable in ('llama-server', 'llama-server.exe'):
+                    pids.append(info['pid'])
+                elif len(args) >= 3 and args[1] == '-m' and args[2] == 'serve.server':
+                    # Basalt server: `python -m serve.server ...`
                     pids.append(info['pid'])
             except psutil.Error:
                 continue
@@ -154,6 +306,23 @@ def find_llama_processes():
         # macOS may deny process enumeration inside a sandbox.
         pass
     return pids
+
+
+def _find_basalt_root(model_path, exe_path):
+    """Derive the Basalt installation root (the dir holding bin/basalt) from a
+    model file or the venv python of a running Basalt server. None if absent."""
+    candidates = []
+    for p in (model_path, exe_path):
+        if not p:
+            continue
+        d = Path(p).parent
+        for _ in range(3):
+            candidates.append(d)
+            d = d.parent
+    for d in candidates:
+        if (d / 'bin' / 'basalt').is_file():
+            return str(d)
+    return None
 
 
 def check_running_processes():
@@ -189,10 +358,19 @@ def read_running_llama_args() -> tuple[dict, str, str, int]:
             model_path = None
             param_dict = {}
 
-            i = 1
+            # Basalt server (`python -m serve.server ...`): the module prefix
+            # is no argument, and --engine-bin is an internal wrapper path.
+            start = 1
+            if len(args) >= 3 and args[1] == '-m' and args[2] == 'serve.server':
+                start = 3
+
+            i = start
             while i < len(args):
                 arg = args[i]
-                if arg == '-m' and i + 1 < len(args):
+                if arg == '--engine-bin' and i + 1 < len(args):
+                    i += 2
+                    continue
+                elif arg == '-m' and i + 1 < len(args):
                     model_path = args[i + 1]
                     param_dict['-m'] = args[i + 1]
                     i += 2
@@ -311,6 +489,7 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
         tuple: (external_args, model_path, exe_path, pid_found)
                external_args: Nur Parameter, die nicht in PARAM_DEFINitions sind
     """
+    import os
     param_definitions = getattr(window, 'PARAM_DEFINITIONS', {})
 
     PARAM_ALIAS_MAP = {
@@ -341,17 +520,26 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
     if external_args is None:
         return [], None, None, False
 
+    is_basalt = bool(model_path) and str(model_path).lower().endswith('.basalt')
+
     if exe_path and hasattr(window, 'exe_line'):
-        # exe_line zeigt nur Basis-Verzeichnis (ohne build/bin/llama-server)
-        import os
-        norm = exe_path
-        while norm.endswith('/llama-server'):
-            norm = os.path.dirname(norm)
-        if 'build/bin' in norm:
-            norm = norm.split('build/bin')[0].rstrip('/')
-        if 'build/' in norm:
-            norm = norm.split('build/')[0].rstrip('/')
-        window.exe_line.setText(norm)
+        if is_basalt:
+            # Basalt server: exe_path ist das Venv-Python — exe_line und
+            # llama_cpp_path bleiben llama.cpp-eigen. Stattdessen basalt_path
+            # auf die Installations-Root setzen.
+            root = _find_basalt_root(model_path, exe_path)
+            if root and hasattr(window, 'basalt_path'):
+                window.basalt_path = root
+        else:
+            # exe_line zeigt nur Basis-Verzeichnis (ohne build/bin/llama-server)
+            norm = exe_path
+            while norm.endswith('/llama-server'):
+                norm = os.path.dirname(norm)
+            if 'build/bin' in norm:
+                norm = norm.split('build/bin')[0].rstrip('/')
+            if 'build/' in norm:
+                norm = norm.split('build/')[0].rstrip('/')
+            window.exe_line.setText(norm)
 
     if model_path:
         if hasattr(window, 'model_line'):
@@ -392,6 +580,71 @@ def read_and_apply_running_args(window, ui_components=None, param_keys=None):
     for key, value in external_args.items():
         # Skip cont-batching - this is an internal llama.cpp flag
         if key == '--cont-batching':
+            continue
+
+        # Basalt: --max-running aus dem adoptierten Server in den
+        # Max-Running-Slider spiegeln (Widget ist beim Start die einzige
+        # Quelle fuer --max-running; ein abweichender Custom-Eintrag
+        # würde sonst vom Dedupe verschluckt, ohne dass der Slider es
+        # zeigt). setValue clamped auf 1..64; der Sync-Handler schreibt
+        # das Edit-Feld.
+        if is_basalt and key == '--max-running':
+            mr_sliders = getattr(window, 'param_sliders', None)
+            mr_data = mr_sliders.get('--max-running') if isinstance(mr_sliders, dict) else None
+            mr_slider = mr_data.get('slider') if isinstance(mr_data, dict) else None
+            try:
+                mr_value = int(value)
+            except (TypeError, ValueError):
+                mr_value = None
+            if mr_slider is not None and mr_value is not None:
+                mr_slider.setValue(mr_value)
+                managed_args['--max-running'] = value
+                continue
+
+        # Basalt: --kv kommt aus dem KV-Combo (command_builder._basalt_kv_args
+        # sendet es nur bei Abweichung vom Default fp16). Ein adoptierter
+        # Server traegt seinen echten --kv-Wert — der wird ins Combo
+        # gespiegelt statt als externe Custom-Arg zu landen.
+        if is_basalt and key == '--kv' and isinstance(value, str):
+            kv_param_sliders = getattr(window, 'param_sliders', None)
+            kv_slider_data = kv_param_sliders.get('--kv') if isinstance(kv_param_sliders, dict) else None
+            kv_combo = kv_slider_data.get('combo') if isinstance(kv_slider_data, dict) else None
+            if kv_combo is not None:
+                try:
+                    kv_combo.blockSignals(True)
+                    if kv_combo.findText(value) < 0:
+                        kv_combo.addItem(value)
+                    kv_combo.setCurrentText(value)
+                finally:
+                    kv_combo.blockSignals(False)
+                managed_args['--kv'] = value
+                continue
+
+        # Basalt: --max-context ist das Aequivalent von llama.cpp -c und
+        # wird direkt in den Context-Size-Slider geschrieben (statt als
+        # externe Custom-Arg zu landen). Beim Start ist der Slider die
+        # einzige Quelle fuer --max-context (command_builder.get_current_args).
+        if is_basalt and key == '--max-context':
+            param_sliders_dict = getattr(window, 'param_sliders', {}).get('-c', {})
+            slider = param_sliders_dict.get('slider') if isinstance(param_sliders_dict, dict) else None
+            edit = param_sliders_dict.get('edit') if isinstance(param_sliders_dict, dict) else None
+            try:
+                int_value = int(value) if not isinstance(value, bool) else None
+            except (ValueError, TypeError):
+                int_value = None
+            if slider is not None and edit is not None and int_value is not None:
+                try:
+                    # Maximum ggf. anheben, damit Qt den Wert beim setValue nicht clamped
+                    if int_value > slider.maximum():
+                        slider.setMaximum(int_value)
+                    slider.setValue(int_value)
+                    edit.setText(str(int_value))
+                    max_width = len(str(int_value)) * 9 + 15
+                    edit.setMinimumWidth(max_width)
+                    edit.setMaximumWidth(max_width)
+                except Exception:
+                    pass
+            managed_args['--max-context'] = value
             continue
 
         # Debug logging for batch-size handling

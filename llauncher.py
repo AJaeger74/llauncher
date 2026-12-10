@@ -34,6 +34,7 @@ from preset_manager import (
 )
 from settings_dialog import SettingsDialog
 from fork_manager import ForkManagerDialog
+from basalt_manager import BasaltManagerDialog
 from hf_download_dialog import HfDownloadDialog
 
 # Import i18n for lazy gettext() loading
@@ -112,6 +113,66 @@ from PyQt6.QtWidgets import (
 )
 
 
+# ===================================================================
+# Basalt-Engine-Log: Prefill-/Generation-Zahlen aus der done-Zeile
+# ===================================================================
+# Wenn die HTTP-Antwort keine Timings liefert (z. B. übernommener Server
+# im Standard-Modus), ist die Engine-Zeile in server.log die einzige
+# Quelle:
+#   [server] s1 done  pp=9991/0c 1.0s 10164t/s  tg=2046 520.2t/s ...
+# Die Zeile erreicht debug_text erst VERSPAETET ueber den Log-Tailer
+# (nach on_benchmark_finished), daher wird server.log direkt gelesen.
+
+_BASALT_DONE_RE = re.compile(
+    r'pp=(\d+)/(\d+)c\s+([\d.]+)s\s+([\d.]+)t/s\s+tg=(\d+)\s+([\d.]+)t/s')
+
+
+def parse_basalt_done_line(line: str):
+    """Extrahiert Prefill-/Generation-Zahlen aus einer Basalt-done-Zeile.
+
+    Liefert {"prompt_eval_time_ms", "prefill_tokens", optional
+    "eval_time_ms", "gen_tokens"} oder None, wenn die Zeile nicht passt.
+    """
+    m = _BASALT_DONE_RE.search(line or "")
+    if not m:
+        return None
+    prefill_tokens = int(m.group(1))
+    prefill_s = float(m.group(3))
+    gen_tokens = int(m.group(5))
+    gen_rate = float(m.group(6))
+    out = {"prompt_eval_time_ms": prefill_s * 1000,
+           "prefill_tokens": prefill_tokens}
+    if gen_tokens > 0 and gen_rate > 0:
+        out["eval_time_ms"] = gen_tokens / gen_rate * 1000
+        out["gen_tokens"] = gen_tokens
+    return out
+
+
+def read_basalt_done_metrics(log_path=None):
+    """Letzte Basalt-done-Zeile aus server.log lesen und parsen.
+
+    None, wenn keine Datei existiert oder keine passende Zeile gefunden.
+    Nur das Ende der Datei wird gelesen (die gesuchte Zeile steht hinten).
+    """
+    path = Path(log_path) if log_path else Path.home() / ".llauncher" / "server.log"
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 16384))
+            tail = f.read()
+    except OSError:
+        return None
+    result = None
+    for line in tail.splitlines():
+        parsed = parse_basalt_done_line(line)
+        if parsed:
+            result = parsed  # letzte Zeile gewinnt
+    return result
+
+
 class llauncher(QMainWindow):
     VERSION = "1.0"
 
@@ -130,12 +191,18 @@ class llauncher(QMainWindow):
         self.model_directory = str(Path.home() / "models")
         self.selected_model: Optional[str] = None
         self.mmproj_path: Optional[str] = None
+        self.basalt_path: Optional[str] = None  # Basalt-Binary oder -Root (config-Key `basalt_path`)
         self.runner: Optional[ProcessRunner] = None
         self.bench_thread: Optional[QThread] = None  # dedicated thread for benchmarks
         self.gpu_monitor: Optional[GPUMonitor] = None
         self.external_args: Optional[dict] = None  # Externe Parameter vom laufenden Prozess
         self.external_runner_args: Optional[list] = None  # Echte Prozess-Args (für build_full_command)
         self.external_runner_pid: Optional[int] = None
+        # Tailer for the log of an ADOPTED external server (the internal
+        # ProcessRunner tails the log of servers it started itself).
+        self._server_log_tailer = None
+        self._server_log_tailer_pid = None
+        self._log_no_holder_pid = None  # pid already checked: holds no log
         self._preset_name = preset_name  # CLI preset (wird nach UI-Setup angewendet)
         self._current_preset = None  # aktives Preset-Dict (None = manuell / kein Preset geladen)
         
@@ -189,17 +256,10 @@ class llauncher(QMainWindow):
         """Baut den Command direkt aus UI-Werten — ohne laufenden Prozess zu berücksichtigen.
         
         Dies ist der Command, der beim nächsten Modell-Start verwendet wird.
+        get_full_args() liefert dieselbe argv-Liste wie der echte Start.
         """
-        from command_builder import get_current_args, _parse_custom_commands_text
-        args = get_current_args(self)
-        
-        # Custom Commands Feld auslesen
-        if hasattr(self, 'custom_cmd_edit') and self.custom_cmd_edit:
-            custom_text = self.custom_cmd_edit.toPlainText()
-            custom_args = _parse_custom_commands_text(custom_text)
-            args.extend(custom_args)
-        
-        return " ".join(args)
+        from command_builder import get_full_args
+        return " ".join(get_full_args(self))
     
     def apply_theme(self, use_light: bool):
         """Apply theme stylesheet based on use_light flag."""
@@ -369,6 +429,20 @@ class llauncher(QMainWindow):
         dialog = ForkManagerDialog(parent=self, current_light_theme=use_light)
         dialog.exec()
 
+    def show_basalt_dialog(self):
+        """Show Basalt install/update dialog (clone+build / pull+build)."""
+        # Read current theme from config (same pattern as show_fork_dialog)
+        try:
+            with open(Path.home() / ".llauncher" / "config.json", 'r') as f:
+                import json as _json
+                config = _json.load(f)
+            use_light = config.get("theme") == "light"
+        except Exception:
+            use_light = False
+
+        dialog = BasaltManagerDialog(parent=self, current_light_theme=use_light)
+        dialog.exec()
+
     def show_hf_download_dialog(self):
         """Show Hugging Face download dialog."""
         try:
@@ -381,6 +455,92 @@ class llauncher(QMainWindow):
 
         dialog = HfDownloadDialog(parent=self, current_light_theme=use_light)
         dialog.exec()
+
+    def scan_model_files(self):
+        """Manueller Security-Scan vorhandener Modell-Dateien.
+
+        Gleiche Pipeline wie der Post-Download-Scan (GgufScanWorker +
+        GgufScanResultDialog, Magic-Dispatch .gguf/.basalt) — der User waehlt
+        hier nur die Dateien selbst statt neu heruntergeladene zu scannen.
+        """
+        from PyQt6.QtWidgets import QFileDialog
+        start_dir = self.model_directory
+        if not start_dir or not Path(start_dir).is_dir():
+            start_dir = str(Path.home())
+        files, _ = QFileDialog.getOpenFileNames(
+            self, gettext("btn_scan_models"), start_dir,
+            gettext("filter_model_files"))
+        files = [f for f in files if f]
+        if not files:
+            return
+        self._run_manual_model_scan(files)
+
+    def _run_manual_model_scan(self, files: list):
+        """Scan laufen lassen: modaler Fortschritt + Cancel, dann Verdict-Dialog.
+
+        Busy-Loop mit processEvents (Pattern aus gguf_scan_dialog); das
+        Ergebnis wird direkt vom Worker gelesen (worker.results) statt ueber
+        finished_signal — ein queued-Signal-Race vermeiden.
+        """
+        from PyQt6.QtGui import QGuiApplication
+        from PyQt6.QtWidgets import QProgressDialog
+        try:
+            from gguf_scan_dialog import GgufScanWorker, GgufScanResultDialog
+        except Exception as exc:
+            QMessageBox.warning(self, gettext("scan_dialog_title"),
+                                gettext("msg_scan_unavailable").format(error=str(exc)))
+            return
+
+        # Alten Scan-Worker erst abwarten (QThread-Lifecycle)
+        old = getattr(self, "_manual_scan_worker", None)
+        if old is not None and old.isRunning():
+            old.cancel()
+            old.wait(3000)
+
+        total_files = len(files)
+        prog = QProgressDialog(
+            gettext("msg_scanning_model").format(
+                index=1, total=total_files, file=Path(files[0]).name),
+            gettext("btn_cancel"), 0, 100, self)
+        prog.setWindowTitle(gettext("scan_dialog_title"))
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+
+        worker = GgufScanWorker(files, parent=self)
+        self._manual_scan_worker = worker
+
+        def on_progress(payload):
+            index, done, file_total = payload
+            if file_total > 0:
+                overall = (index + done / file_total) / total_files
+            else:
+                overall = index / total_files
+            prog.setValue(min(100, int(overall * 100)))
+            if 0 <= index < total_files:
+                prog.setLabelText(gettext("msg_scanning_model").format(
+                    index=index + 1, total=total_files,
+                    file=Path(files[index]).name))
+
+        worker.progress.connect(on_progress)
+        prog.canceled.connect(worker.cancel)
+        worker.start()
+        # Modal halten, bis der Worker fertig ist (busy loop keeps UI alive)
+        while worker.isRunning():
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        prog.close()
+
+        results = worker.results  # direkt vom Worker (kein Signal-Race)
+        if results:
+            dlg = GgufScanResultDialog(self, results,
+                                       light_theme=self.light_theme)
+            dlg.exec()
+            order = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
+            worst = max((r.verdict for r in results),
+                        key=lambda v: order.get(v, 0))
+            self.debug_text.append(gettext("msg_scan_done").format(
+                count=len(results), verdict=worst))
 
     def on_check_process_click(self):
         """Ruft check_running_processes() auf und zeigt Output im Debug-Fenster."""
@@ -496,19 +656,26 @@ class llauncher(QMainWindow):
         
          # Exe-Pfad setzen (falls vorhanden) - nur Verzeichnis ohne Filename
         if exe_path and hasattr(self, 'exe_line'):
-            import os
-            norm = exe_path
-            while norm.endswith('/llama-server'):
-                norm = os.path.dirname(norm)
-            if 'build/bin' in norm:
-                norm = norm.split('build/bin')[0].rstrip('/')
-            if 'build/' in norm:
-                norm = norm.split('build/')[0].rstrip('/')
-            self.exe_line.setText(norm)
-            # llama_cpp_path aktualisieren, damit nächster Start das richtige Binary lädt
-            if hasattr(self, 'llama_cpp_path'):
-                self.llama_cpp_path = norm
-                save_config({"llama_cpp_path": norm})
+            if model_path and str(model_path).lower().endswith('.basalt'):
+                # Basalt-Server: exe_path ist das Venv-Python — daraus kein
+                # llama_cpp_path ableiten. read_and_apply_running_args() hat
+                # basalt_path auf die Installations-Root gesetzt.
+                if getattr(self, 'basalt_path', None):
+                    save_config({"basalt_path": self.basalt_path})
+            else:
+                import os
+                norm = exe_path
+                while norm.endswith('/llama-server'):
+                    norm = os.path.dirname(norm)
+                if 'build/bin' in norm:
+                    norm = norm.split('build/bin')[0].rstrip('/')
+                if 'build/' in norm:
+                    norm = norm.split('build/')[0].rstrip('/')
+                self.exe_line.setText(norm)
+                # llama_cpp_path aktualisieren, damit nächster Start das richtige Binary lädt
+                if hasattr(self, 'llama_cpp_path'):
+                    self.llama_cpp_path = norm
+                    save_config({"llama_cpp_path": norm})
         
      # Externe Parameter anzeigen (nicht in APP verwaltet) – nur wenn es welche gibt
         if external_args and len(external_args) > 0:
@@ -530,6 +697,14 @@ class llauncher(QMainWindow):
         
         # Flag zurücksetzen – jetzt darf on_model_selected() wieder normal arbeiten
         self.loading_running_args = False
+        
+        # Parameter-Panel an das geladene Modell anpassen (Labels +
+        # Sichtbarkeit) + KV-Combo fuellen (Basalt-Modus; der von
+        # read_and_apply_running_args geroutete --kv-Wert ueberlebt die
+        # Neufuellung, wenn er gueltig ist)
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        update_engine_param_ui(self)
+        update_basalt_kv_options(self)
 
     def _show_external_args_dialog(self, external_args, model_path=None):
         """Zeigt einen Dialog mit externen Parametern (nicht in APP verwaltet)."""
@@ -558,6 +733,22 @@ class llauncher(QMainWindow):
         self.custom_cmd_edit.setText('\n'.join(lines))
 
     def browse_llama_dir(self):
+        from command_builder import is_basalt_model, basalt_display_root
+        if is_basalt_model(self):
+            # Basalt-Modus: Installations-Root waehlen (enthaelt bin/basalt).
+            # Der Wert geht nach basalt_path — NICHT nach llama_cpp_path.
+            start = basalt_display_root(self) or str(Path.home())
+            dialog = QFileDialog(self, "Basalt-Verzeichnis wählen", start)
+            dialog.setFileMode(QFileDialog.FileMode.Directory)
+            if dialog.exec():
+                selected_paths = dialog.selectedFiles()
+                if selected_paths:
+                    path = selected_paths[0]
+                    self.basalt_path = path
+                    save_config({"basalt_path": path})
+                    self.exe_line.setText(path)
+                    self.on_param_changed()
+            return
         dialog = QFileDialog(self, "llama.cpp Verzeichnis wählen", self.llama_cpp_path)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         if dialog.exec():
@@ -597,6 +788,7 @@ class llauncher(QMainWindow):
         if not exe_dir.exists():
             self.exe_combo.clear()
             self.exe_combo.addItem("llama.cpp nicht gefunden")
+            self._add_basalt_executable()
             return
 
         import sys
@@ -642,10 +834,35 @@ class llauncher(QMainWindow):
                     break
             else:
                 self.exe_combo.addItem(name)
+        self._add_basalt_executable()
+
+    def _add_basalt_executable(self):
+        """Basalt-Binary aus dem Basalt-Root unter 'Detected executables'
+        auffuehren (eigener Root — liegt nicht unter llama_cpp_path).
+
+        is_basalt_model() erkennt das Executable 'basalt' und schaltet damit
+        das Parameter-Panel auf Basalt um; itemData traegt den volle Pfad.
+        """
+        try:
+            from command_builder import basalt_display_root
+            root = basalt_display_root(self)
+        except Exception:
+            root = ""
+        if not root:
+            return
+        if self.exe_combo.findText("basalt") >= 0:
+            return
+        basalt_bin = Path(root) / "bin" / "basalt"
+        if basalt_bin.is_file():
+            self.exe_combo.addItem("basalt", str(basalt_bin))
 
     def on_exe_changed(self, name: str):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal
         if not name or name == "":
+            return
+        # Guard: Placeholder-Eintrag (llama.cpp-Verzeichnis fehlt) ist keine
+        # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config
+        if name == "llama.cpp nicht gefunden":
             return
         
         import sys
@@ -658,6 +875,21 @@ class llauncher(QMainWindow):
                 print(f"[EXE-CHANGE] exe_line ist Datei: {exe_full_path}", file=sys.stderr)
             else:
                 print(f"[EXE-CHANGE] exe_line ist kein File: {candidate} (exists={candidate.exists()}, is_file={candidate.is_file()})", file=sys.stderr)
+        
+        if exe_full_path is None:
+            # itemData des Combo-Eintrags: voller Pfad aus find_executables
+            # (llama-server ggf. unter build/bin/, basalt unter <root>/bin/ —
+            # liegt NICHT unter llama_cpp_path, daher dort sonst nicht findbar)
+            try:
+                from PyQt6.QtCore import Qt
+                user_path = self.exe_combo.itemData(
+                    self.exe_combo.currentIndex(),
+                    role=Qt.ItemDataRole.UserRole)
+                if user_path and Path(user_path).is_file():
+                    exe_full_path = Path(user_path)
+                    print(f"[EXE-CHANGE] itemData: {exe_full_path}", file=sys.stderr)
+            except Exception as e:
+                print(f"[EXE-CHANGE] itemData-Fehler: {e}", file=sys.stderr)
         
         if exe_full_path is None:
             # Fallback: konstruiere Pfad aus llama_cpp_path
@@ -680,6 +912,10 @@ class llauncher(QMainWindow):
         
         # Cache-Type Optionen immer aktualisieren
         self.update_cache_type_options(str(exe_full_path))
+        
+        # Parameter-Panel an die Engine anpassen (Labels + Sichtbarkeit)
+        from command_builder import update_engine_param_ui
+        update_engine_param_ui(self)
     
     def update_cache_type_options(self, binary_path: str, preset_values: dict = None):
         """
@@ -844,7 +1080,8 @@ class llauncher(QMainWindow):
         models_dir = Path(self.model_directory)
         if not models_dir.exists():
             return []
-        return [f for f in models_dir.iterdir() if f.suffix == ".gguf"]
+        # .gguf (llama.cpp) und .basalt (Basalt-Engine) Modelldateien
+        return [f for f in models_dir.iterdir() if f.suffix in (".gguf", ".basalt")]
 
     def update_model_dropdown(self):
         """Repopulate the model dropdown without triggering on_model_selected()."""
@@ -1427,10 +1664,15 @@ class llauncher(QMainWindow):
         else:
             full_command = self.build_full_command()
         
-        # Collect metrics from bench_thread if available (from JSON usage field)
+        # Collect metrics from the benchmark runner. The thread lives on the
+        # benchmark manager (its own self.bench_thread), NOT on the window —
+        # window.bench_thread is never assigned, so reading it here silently
+        # dropped all measured values (Basalt: empty table columns).
         json_metrics = {}
-        if hasattr(self, 'bench_thread') and hasattr(self.bench_thread, '_metrics'):
-            json_metrics = self.bench_thread._metrics.copy()  # Copy to avoid stale references
+        _mgr = getattr(self, 'benchmark_manager', None)
+        _runner = getattr(_mgr, 'bench_thread', None) if _mgr is not None else getattr(self, 'bench_thread', None)
+        if _runner is not None and hasattr(_runner, '_metrics'):
+            json_metrics = _runner._metrics.copy()  # Copy to avoid stale references
         
         # Parse server logs from debug text for accurate timing
         server_log_metrics = {}
@@ -1464,14 +1706,22 @@ class llauncher(QMainWindow):
         except Exception as e:
             self.debug_text.append(f"Warning: Failed to parse server logs: {e}\n")
         
+        # Basalt-Fallback: Die HTTP-Antwort brachte keine Timings (z. B.
+        # übernommener Server im Standard-Modus). Die Engine-Zeile
+        # "[server] ... done" in server.log hat die Zahlen — sie erreicht
+        # debug_text erst verspätet ueber den Log-Tailer, also die Datei
+        # direkt lesen. Nur wenn beide fehlen — sonst hat der HTTP-Wert
+        # Vorrang.
+        if json_metrics.get('prompt_eval_time') is None \
+                and json_metrics.get('eval_time') is None:
+            done_m = read_basalt_done_metrics()
+            if done_m:
+                for k, v in done_m.items():
+                    server_log_metrics.setdefault(k, v)
+        
         # Debug: show what was parsed
         if server_log_metrics:
             self.debug_text.append(f"[SERVER LOG METRICS PARSED] {server_log_metrics}")
-        
-        # Use JSON metrics from benchmark thread (includes HTTP timing measurement)
-        json_metrics = {}
-        if hasattr(self, 'bench_thread') and hasattr(self.bench_thread, '_metrics'):
-            json_metrics = self.bench_thread._metrics.copy()
         
         # Initialize details list
         details_lines = []
@@ -1519,14 +1769,27 @@ class llauncher(QMainWindow):
         if display_metrics.get('prompt_eval_time'):
             pe_t = display_metrics['prompt_eval_time'] * 1000  # Convert to ms
             pe_tokens = display_metrics.get('prefill_tokens', 0)
-            # Calculate ms/token and TPS from available data
-            if display_metrics.get('prompt_eval_time') and pe_tokens > 0:
-                pe_per_token_ms = (pe_t / pe_tokens)
-                pe_tps = (pe_tokens / display_metrics['prompt_eval_time'])
+            # Basalt: prompt_ms deckt nur die NEU gelesenen Tokens ab (der
+            # gecachte Prefix ist gratis). Die TPS werden deshalb aus prompt_n
+            # (Neu-Tokens) berechnet, nicht aus der Gesamtzahl — sonst bläht ein
+            # Cache-Hit die Rate ins Millionental. llama.cpp liefert prompt_n
+            # nicht -> Fallback auf die Gesamtzahl (unchanged behavior).
+            pe_new = json_metrics.get('prefill_tokens_new')
+            pe_cached = json_metrics.get('cache_tokens') or 0
+            pe_read = pe_new if (pe_new is not None and pe_tokens and pe_new <= pe_tokens) else pe_tokens
+            if pe_read > 0:
+                pe_per_token_ms = (pe_t / pe_read)
+                pe_tps = (pe_read / display_metrics['prompt_eval_time'])
             else:
-                pe_per_token_ms = (pe_t / pe_tokens if pe_tokens > 0 else 0) * 1000
-                pe_tps = (pe_tokens / pe_t if pe_t > 0 else 0)
-            details_lines.append(f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens ({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS)")
+                pe_per_token_ms = 0
+                pe_tps = 0
+            if pe_cached and pe_read < pe_tokens:
+                details_lines.append(
+                    f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens "
+                    f"({pe_read} read, {pe_cached} cached) "
+                    f"({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS on new tokens)")
+            else:
+                details_lines.append(f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens ({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS)")
         
         # Generation time
         if display_metrics.get('eval_time'):
@@ -1683,6 +1946,7 @@ class llauncher(QMainWindow):
             else:
                 self.external_runner_pid = None
                 self.external_runner_args = None
+                self._stop_server_log_tailer()
 
                 self.status_label.setText(gettext("status_stopped"))
                 self._server_ready = False
@@ -1770,19 +2034,23 @@ class llauncher(QMainWindow):
             # shlex.split(build_full_command()) würde Werte mit Leerzeichen
             # (z.B. --chat-template-kwargs '{"think": false}') in mehrere
             # argv-Elemente zerhacken, weil die Anzeige-Zeile nicht gequoted ist.
-            from command_builder import get_full_args
+            from command_builder import get_full_args, is_basalt_model, resolve_basalt
             args = get_full_args(self)
             args_str = " ".join(args)  # nur für Logging/Display
 
-            if not args or "-m" not in args:
+            # Modell-Check fuer BEIDE Engines: llama.cpp uebergibt das Modell per
+            # `-m` (taucht damit in argv auf), Basalt per positionalem Argument
+            # (kein `-m` in der argv-Liste).
+            if not args or not self.selected_model:
                 QMessageBox.warning(self, "llauncher", gettext("msg_no_model_selected"))
                 self.start_stop_btn.setText(gettext("btn_start"))
                 self.start_stop_btn.setObjectName("StopButton")
                 self.status_label.setText("")
                 return
 
-            # Pre-Start Architektur-Check gegen das echte Binary (nur wenn nicht in statischer Liste)
-            if self.selected_model:
+            # Pre-Start Architektur-Check gegen das echte Binary (nur wenn nicht in statischer Liste).
+            # Basalt-Modelle sind keine GGUF-Dateien — Check nur fuer llama.cpp.
+            if self.selected_model and not is_basalt_model(self):
                 try:
                     from gguf_utils import check_model_architecture, get_binary_path, get_model_info as gguf_get_model_info
                     model_info = gguf_get_model_info(self.selected_model)
@@ -1946,9 +2214,12 @@ class llauncher(QMainWindow):
                 # nach dem finish muss der Status unten trotzdem auf Idle
                 # wechseln, sonst bleibt "Loading model..." stehen.
                 _line_already_logged = False
+                # Basalt-Ready-Zeile: "[server] ready    http://127.0.0.1:8080/v1 ..."
+                _basalt_ready = "ready" in line and "http://" in line
                 if getattr(self, '_finish_cmd', None) \
                         and not getattr(self, 'benchmark_running', False) \
-                        and ("all slots are idle" in line or "listening on http://" in line):
+                        and ("all slots are idle" in line or "listening on http://" in line
+                             or _basalt_ready):
                     # Load-Signal-ZEILE zuerst loggen, dann finish ausführen —
                     # sonst steht der finish-Output im Debug-Text VOR der
                     # "listening on"-Zeile, die beim Lesen im Pipe-Puffer
@@ -1960,7 +2231,7 @@ class llauncher(QMainWindow):
 
                 # Load-Signal: Server bereit — ab jetzt darf die /slots-Polling-
                 # Logik (update_status_from_slots) Running/Idle übernehmen.
-                if "listening on http://" in line or "all slots are idle" in line:
+                if "listening on http://" in line or "all slots are idle" in line or _basalt_ready:
                     self._server_ready = True
 
                 # Status: Idle/Running nur über verlässliche Marker.
@@ -1982,7 +2253,9 @@ class llauncher(QMainWindow):
                 _bench_running = getattr(self, 'benchmark_running', False)
                 if not _bench_running and ("all slots are idle" in line
                                            or "listening on http://" in line
-                                           or "total time =" in line):
+                                           or "total time =" in line
+                                           or _basalt_ready
+                                           or "done  pp=" in line):
                     self.status_label.setText(gettext("status_idle"))
                     self.status_label.setStyleSheet("color: green; font-weight: bold;")
                     self._was_idle = True  # Mark that we're in idle state
@@ -1990,7 +2263,9 @@ class llauncher(QMainWindow):
                         self.bench_progress_bar.setValue(100)
                         self.bench_progress_bar.setToolTip("")
                 elif not _bench_running and ("prompt processing, n_tokens" in line
-                                             or "n_gen =" in line):
+                                             or "n_gen =" in line
+                                             or "[server] live |" in line
+                                             or " read  pp=" in line):
                     # Echte Verarbeitungszeilen — NICHT jede Zeile: Log-Noise
                     # (Timing-Burst-Reste, Slot-Meldungen) darf den Status
                     # nicht auf Running schalten.
@@ -2021,8 +2296,18 @@ class llauncher(QMainWindow):
                     except OSError as e:
                         sys.stderr.write(f"[llauncher] WARNING: Could not create slot-save directory {slot_path}: {e}\n")
             
-            # Prozess starten
-            workdir = str(Path(self.llama_cpp_path))
+            # Prozess starten — bei Basalt der Installations-Root (dort liegen
+            # bin/, serve/ und .venv/), sonst das Modell-Verzeichnis. Der
+            # llama_cpp_path kann in einer reinen Basalt-Installation nicht
+            # existieren; Popen scheitert sonst am nicht-existierenden cwd.
+            if is_basalt_model(self):
+                _basalt_info = resolve_basalt(self)
+                workdir = _basalt_info.get("root") or str(Path(self.model_directory))
+            else:
+                workdir = str(Path(self.llama_cpp_path))
+            # The runner truncates server.log on start and tails it itself —
+            # the adopted-server tailer must not double-feed the console.
+            self._stop_server_log_tailer()
             self.runner = ProcessRunner(args, workdir)
             started_runner = self.runner
             self.runner.output_signal.connect(on_output)
@@ -2065,6 +2350,78 @@ class llauncher(QMainWindow):
         """Prüft ob bereits ein llama-server läuft und passt UI entsprechend an."""
         from process_inspector import check_existing_process as pi_check
         pi_check(self)
+        self._manage_server_log_tailer()
+
+    def _stop_server_log_tailer(self):
+        """Stop the external server-log tailer if it is running."""
+        tailer = self._server_log_tailer
+        self._server_log_tailer = None
+        self._server_log_tailer_pid = None
+        if tailer is not None:
+            tailer.stop()
+            # The loop wakes within one poll interval; terminate() would
+            # kill a Python thread mid-decode, so just report a straggler.
+            if not tailer.wait(2000):
+                sys.stderr.write("[server.log] tailer did not stop in time\n")
+
+    def _on_server_log_line(self, line: str):
+        """Debug-console sink for the adopted server's log tailer."""
+        debug = getattr(self, 'debug_text', None)
+        if debug is not None:
+            debug.append(line)
+
+    def _manage_server_log_tailer(self):
+        """Show ~/.llauncher/server.log in the debug output for an adopted server.
+
+        After a GUI restart the previously started Basalt/llama-server keeps
+        running (detached) and keeps logging to server.log, but only the
+        internal ProcessRunner tails that file — so the debug output stayed
+        empty. When check_existing_process() adopts an external server and a
+        server process currently holds the log open, a ServerLogTailer
+        replays its recent content and follows it live. The internal runner
+        owns the log while it runs (it truncates the file on start), so the
+        tailer is only for the adopted-external case.
+        """
+        from process_inspector import find_log_holder
+        from process_runner import ServerLogTailer
+
+        runner = getattr(self, 'runner', None)
+        if runner is not None and runner.isRunning():
+            self._stop_server_log_tailer()
+            self._log_no_holder_pid = None
+            return
+
+        pid = getattr(self, 'external_runner_pid', None)
+        if pid is None:
+            self._stop_server_log_tailer()
+            self._log_no_holder_pid = None
+            return
+
+        tailer = self._server_log_tailer
+        if tailer is not None and tailer.isRunning():
+            if self._server_log_tailer_pid == pid:
+                return  # already tailing this server's log
+            self._stop_server_log_tailer()  # adopted pid changed underneath us
+        elif self._log_no_holder_pid == pid:
+            return  # known for this pid: nobody holds the log open
+
+        log_path = Path.home() / ".llauncher" / "server.log"
+        holder = find_log_holder(log_path)
+        if holder is None:
+            # No Basalt/llama-server process keeps the log open (e.g. the
+            # server was started manually in a terminal) — nothing to show.
+            self._log_no_holder_pid = pid
+            return
+
+        self._log_no_holder_pid = None
+        tailer = ServerLogTailer(log_path)
+        tailer.output_signal.connect(self._on_server_log_line)
+        self._server_log_tailer = tailer
+        self._server_log_tailer_pid = pid
+        debug = getattr(self, 'debug_text', None)
+        if debug is not None:
+            debug.append(f"--- server.log (PID {holder}) ---")
+        tailer.start()
     
     def show_bench_context_menu(self, pos):
         """Zeigt Kontextmenü für Benchmark-Tabelle mit 'Kopieren' Option."""
@@ -2398,6 +2755,18 @@ class llauncher(QMainWindow):
             if selected_model:
                 self.selected_model = selected_model
 
+            basalt_path = config.get("basalt_path")
+            if basalt_path:
+                self.basalt_path = basalt_path
+        
+        # Parameter-Panel an das gespeicherte Modell anpassen (Labels +
+        # Sichtbarkeit; selected_model wurde oben direkt gesetzt —
+        # on_model_selected() feuert beim Config-Load nicht) + KV-Combo
+        # fuellen (Basalt-Modus)
+        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        update_engine_param_ui(self)
+        update_basalt_kv_options(self)
+
     def apply_presets(self):
         presets = load_presets()
         if presets:
@@ -2431,6 +2800,7 @@ class llauncher(QMainWindow):
         from ui_persistence import save_window_state as up_save_state
         up_save_state(self)
         self.process_check_timer.stop()
+        self._stop_server_log_tailer()
 
         if self.runner and self.runner.isRunning():
             if not self.runner.terminate_process() or not self.runner.wait(3000):
@@ -2441,7 +2811,13 @@ class llauncher(QMainWindow):
         self.runner = None
         if self.gpu_monitor:
             self.gpu_monitor.stop()
-        
+        # Laufenden manuellen Modell-Scan stoppen (sonst stirbt der
+        # QThread beim Fenster-GC — "destroyed while thread is running")
+        _scan_w = getattr(self, "_manual_scan_worker", None)
+        if _scan_w is not None and _scan_w.isRunning():
+            _scan_w.cancel()
+            _scan_w.wait(3000)
+
         event.accept()
 
 

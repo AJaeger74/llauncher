@@ -133,6 +133,17 @@ def main():
     win = llmod.llauncher()
     win.show()
 
+    # Hermetisch gegen Live-Dienste: der GPU-Monitor pollt alle 2 s /slots
+    # gegen den Port aus der Dummy-Startup-Zeile (8080). Läuft dort ein
+    # echter Server, überschreibt dessen echter is_processing-Zustand den
+    # vom Dummy simulierten Running→Idle-Wechsel (T2 wurde damit
+    # environmentabhängig rot — Pitfall "Unit test result flips with the
+    # environment"). Der Monitor wird separat in test_gpu_monitor_basalt.py
+    # getestet; hier ist er nur Störfaktor. stop() ist idempotent.
+    _mon = getattr(win, 'gpu_monitor', None)
+    if _mon is not None:
+        _mon.stop()
+
     import gguf_utils
     gguf_utils.get_model_info = lambda *a, **k: {"arch": "llama"}
     gguf_utils.check_model_architecture = lambda *a, **k: None
@@ -319,6 +330,45 @@ def main():
         win.update_status_from_slots({"any_processing": False})
         assert win.status_label.text() == _tr("status_running"), "_server_ready-Guard fehlgeschlagen"
         print("T7 OK: /slots-Statuslogik (Running/Idle + Guards)")
+
+        # ── T8: GUI-Schliessen (Detach) → kein Crash-Dialog / kein Restart ───
+        # Regression: force_exit() emitted -2 ohne "absichtlich"-Markierung;
+        # on_process_finished hielt das für einen Crash → Crash-Dialog →
+        # Auto-Restart alle 5 s, während der detachete Server den Port hält
+        # → jeder Versuch endet mit Bind-Fehler (Exit 2) → Dialog erneut
+        # → Endlosschleife bis das Terminal geschlossen wird.
+        dummy.write_text("#!/bin/sh\ntrap '' INT TERM\necho 'srv listening on http://127.0.0.1:8080'\nwhile :; do sleep 0.2; done\n")
+        fresh_start()
+        set_cfg("", "")
+        win.toggle_process(manual=True)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if win.runner and win.runner.get_pid():
+                break
+            app.processEvents()
+            time.sleep(0.05)
+        time.sleep(0.2)  # Allow the child's signal traps to be installed.
+        runner_ref = win.runner   # Sender muss für Signal-Zustellung leben bleiben
+        assert runner_ref is not None, "Dummy-Server lief nicht (kein Runner)"
+        child_pid = runner_ref.get_pid()
+        from unittest.mock import patch as _patch
+        with _patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected) as dialog_exec:
+            win.close()   # closeEvent → save_window_state → force_exit (Detach)
+            t0 = time.monotonic()
+            while runner_ref.isRunning() and time.monotonic() - t0 < 5:
+                app.processEvents()
+                time.sleep(0.05)
+            for _ in range(20):   # das gepollte -2-Signal zustellen lassen
+                app.processEvents()
+                time.sleep(0.05)
+            assert not runner_ref.isRunning(), "Runner-Thread nach Detach nicht beendet"
+            dialog_exec.assert_not_called()
+        # Der detachete Kind-Prozess überlebt das Schliessen (gewollt) — für
+        # den Test wieder abschiessen (ignoriert INT/TERM, nur SIGKILL wirkt).
+        if child_pid:
+            from process_runner import ProcessRunner
+            ProcessRunner.terminate_by_pid(child_pid, timeout_sec=2.0)
+        print("T8 OK: GUI-Schliessen detachiert ohne Crash-Dialog/Restart-Schleife")
 
         print("\nALLE TESTS OK")
     finally:

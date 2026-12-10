@@ -2,12 +2,520 @@
 """
 command_builder.py - Command building utilities for llauncher
 
-Zentralisiertes Building von llama.cpp Kommandozeilen aus UI-Parametern.
+Zentralisiertes Building von llama.cpp- und Basalt-Kommandozeilen aus UI-Parametern.
 Liefert get_current_args() und build_full_command() als freie Funktionen.
 """
 
+import shutil
+import subprocess
+from datetime import datetime
 from pathlib import Path
+
 from gguf_utils import get_binary_path
+
+
+# ---------------------------------------------------------------------------
+# Basalt-Modell-Erkennung und Command-Aufbau
+#
+# Basalt ist eine eigene Inferenz-Engine. Ihre Modelle sind .basalt-Modelldateien
+# und werden als POSITIONALES Argument nach `basalt serve` uebergeben — NICHT
+# ueber das llama.cpp-Flag `-m`. Verifiziert gegen `basalt --help` (v0.7.0):
+#
+#   basalt serve MODEL.basalt [--python PY] [server args...]
+#
+# ("the model is the config's or MODEL.basalt, which stands for --model")
+# Der Context-Size-Slider-Wert wird bei Basalt als --max-context
+# angehaengt (dieselbe UI-Quelle wie das llama.cpp-Flag -c). Uebrige
+# Basalt-eigene Tuning-Flags (--port, --kv, --ple-io, --vision, --alias,
+# ...) haben kein llauncher-UI-Aequivalent und werden ueber das
+# Custom-Commands-Feld angehaengt (get_full_args); ein dort verbliebener
+# --max-context-Eintrag wird zugunsten des Slider-Werts verworfen.
+#
+# Typische Installations-Layout (wird aus dem Modellpfad abgeleitet):
+#   <root>/bin/basalt            Engine-Launcher
+#   <root>/.venv/bin/python3     Venv-Python (--python)
+#   <root>/models/NAME.basalt    Modelldateien
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Basalt-Modus: Parameter-Panel-Umschaltung und Sampling-Mapping
+#
+# Entscheidung (BASALT-PLAN.md, "Parameter Mapping"): Im Basalt-Modus zeigt
+# das Panel Basalts EIGENE Parameterbezeichnungen — keine umetikettierten
+# llama.cpp-Regler. -np und --max-running werden NICHT gleichgesetzt
+# (unterschiedliche Semantik: llama teilt -c durch -np, Basalts
+# --max-context ist pro Konversation). llama.cpp-only-Parameter werden im
+# Basalt-Modus ausgeblendet.
+# ---------------------------------------------------------------------------
+
+# llama.cpp-Key -> Basalt-Flag (Label-Klammer folgt der aktiven Engine).
+# Nur Parameter mit gleicher Semantik (Basalt-Sampling-Defaults sind
+# Server-Defaults fuer Requests, die keins setzen — wie bei llama.cpp).
+BASELT_PARAM_LABELS = {
+    "-c": "--max-context",
+    "--temp": "--temperature",
+    "--top-p": "--top-p",
+    "--top-k": "--top-k",
+    "--min-p": "--min-p",
+    "--repeat-penalty": "--repetition-penalty",
+}
+
+# llama.cpp-only-Parameter: im Basalt-Modus ausgeblendet (Basalt kennt sie
+# nicht). benchmark_file_path und --host bleiben sichtbar (Benchmark-UI /
+# Basalt hat --host ebenfalls, wird aber ueber Custom-Commands gefuehrt).
+BASELT_HIDDEN_PARAMS = (
+    "-n", "-t", "-b", "-ngl", "--flash-attn",
+    "--slot-save-path", "--cache-type-k", "--cache-type-v", "-np",
+)
+
+# Basalt-only-Parameter: im llama.cpp-Modus ausgeblendet, im Basalt-Modus
+# sichtbar. --kv ist bei Basalt EIN kombiniertes Flag (llama.cpp teilt den
+# KV-Cache in --cache-type-k/--cache-type-v — die Zeilen sind hier
+# BASELT_HIDDEN_PARAMS). --max-running sitzt an der Position der -np-Zeile
+# (build_order verankert sie via insert_after) — -np und --max-running
+# werden NICHT ueber dieselbe Zeile abgebildet (Semantik, siehe
+# BASALT-PLAN.md), sondern haben je eine eigene Zeile.
+BASELT_ONLY_PARAMS = ("--kv", "--max-running")
+
+# Default des Basalt-Sliders --max-running (Range 1..64): 64 = "so viele
+# Läufe, wie das Modell zulässt". Sendeverhalten deviation-only — liegt
+# der Slider auf 64, wird kein Flag gesendet und Basalts eigenes
+# Default ("the model's most") greift. Ein fest gesendeter Wert koennte
+# das Modell-Cap ueberschreiten; Basalt lehnt das beim Start ab
+# (docs/architecture/batching.md).
+BASELT_MAX_RUNNING_DEFAULT = 64
+
+# Default des Basalt-Flags --kv (Engine-Help: "default fp16"). Das Combo-
+# Feld sendet --kv nur bei Abweichung davon (gleiche Regel wie die
+# Sampling-Slider: unangetastete Controls ueberschreiben Basalts
+# modell-eigene Defaults nicht).
+BASELT_KV_DEFAULT = "fp16"
+
+# Fallback-Optionen fuer das KV-Combo, falls das Basalt-Binary-Help nicht
+# lesbar/parsebar ist. Abgeleitet aus `bin/basalt --help` (v0.7.0):
+# "--kv fp16|int8", "--kv nvfp4", "--kv q4_0", "--kv k8v4", "--kv k8v5",
+# "--kv fp8".
+BASELT_KV_FALLBACK = ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8"]
+
+# llama.cpp-Slider-Key -> (Basalt-Flag, ist_float). Wert wird nur gesendet,
+# wenn der Slider vom Default abweicht (gleiche Regel wie im llama.cpp-Zweig:
+# unangetastete Slider duerfen die Basalt-Defaults aus dem Modell-file
+# nicht ueberschreiben).
+BASELT_SAMPLING_MAP = {
+    "--temp": ("--temperature", True),
+    "--top-p": ("--top-p", True),
+    "--top-k": ("--top-k", False),
+    "--min-p": ("--min-p", True),
+    "--repeat-penalty": ("--repetition-penalty", True),
+}
+
+
+def is_basalt_model(window) -> bool:
+    """True, wenn das aktuell gewaehlte Modell/Executable zu Basalt gehoert.
+
+    Erkennung ueber zwei Signale (EINES reicht):
+      - das gewaehlte Executable heisst "basalt" (exe_combo), oder
+      - der Modellpfad auf eine .basalt-Modelldatei endet.
+    """
+    try:
+        exe = (window.exe_combo.currentText() or "").strip().lower()
+        if exe == "basalt":
+            return True
+    except Exception:
+        pass
+    try:
+        model = (getattr(window, "selected_model", "") or "").strip().lower()
+        if model.endswith(".basalt"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _get_context_size(window):
+    """Context-Size-Slider-Wert (interner Key "-c") als int — oder None.
+
+    Dieselbe Slider-Quelle fuer beide Engines: llama.cpp uebergibt den
+    Wert als `-c`, Basalt als `--max-context`.
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return None
+        c_data = param_sliders.get("-c")
+        if not isinstance(c_data, dict):
+            return None
+        slider_widget = c_data.get("slider")
+        if slider_widget is None:
+            return None
+        config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get("-c", {})
+        multiplier = config.get("multiplier", 1.0)
+        raw = slider_widget.value()
+        return int(raw // int(multiplier)) if multiplier > 1.0 else int(raw)
+    except Exception:
+        return None
+
+
+def _param_label_widget(window, param_key: str):
+    """Label-Widget einer Parameter-Zeile — ueber param_row_widgets (ui_builder)
+    oder Fallback aufs Slider-Dict (aeltere Referenz fuer -c)."""
+    row_widgets = getattr(window, "param_row_widgets", None)
+    if isinstance(row_widgets, dict):
+        widgets = row_widgets.get(param_key)
+        if isinstance(widgets, dict) and widgets.get("label") is not None:
+            return widgets["label"]
+    param_sliders = getattr(window, "param_sliders", None)
+    if isinstance(param_sliders, dict):
+        slider_data = param_sliders.get(param_key)
+        if isinstance(slider_data, dict):
+            return slider_data.get("label")
+    return None
+
+
+def update_engine_param_ui(window) -> None:
+    """Parameter-Panel an die aktive Engine anpassen.
+
+    1. Labels: Die Flag-Namen in Klammer folgen der Engine
+       (-c <-> --max-context, --temp <-> --temperature,
+       --repeat-penalty <-> --repetition-penalty, ...).
+    2. Sichtbarkeit: llama.cpp-only-Parameter (BASELT_HIDDEN_PARAMS) werden
+       im Basalt-Modus ausgeblendet — Basalt kennt sie nicht. -np und
+       --max-running werden NICHT ueber dieselbe Zeile abgebildet
+       (unterschiedliche Semantik, siehe BASALT-PLAN.md).
+
+    Aufgerufen bei Modell-Auswahl, exe-Wechsel, Config-/Prozess-Load und
+    Preset-Load. Toleriert Test-Fenster ohne vollstaendige UI: fehlende
+    Widgets werden uebersprungen.
+    """
+    try:
+        basalt = is_basalt_model(window)
+        row_widgets = getattr(window, "param_row_widgets", None)
+        if not isinstance(row_widgets, dict):
+            row_widgets = {}
+        # 1) Labels
+        for param_key, basalt_flag in BASELT_PARAM_LABELS.items():
+            label = _param_label_widget(window, param_key)
+            if label is None:
+                continue
+            config = (getattr(window, "PARAM_DEFINITIONS", None) or {}).get(param_key, {})
+            label_key = config.get("label_key", param_key)
+            try:
+                from i18n import I18nManager
+                label_text = I18nManager.get_instance().gettext(label_key)
+            except Exception:
+                label_text = label_key
+            flag = basalt_flag if basalt else param_key
+            try:
+                label.setText(f"{label_text} ({flag})")
+            except Exception:
+                pass
+        # 2) Sichtbarkeit llama.cpp-only-Parameter
+        visible = not basalt
+        for param_key in BASELT_HIDDEN_PARAMS:
+            widgets = row_widgets.get(param_key)
+            if not isinstance(widgets, dict):
+                continue
+            for widget in widgets.values():
+                if widget is not None:
+                    try:
+                        widget.setVisible(visible)
+                    except Exception:
+                        pass
+        # 2b) Sichtbarkeit Basalt-only-Parameter (KV-Combo --kv): umgekehrte
+        #     Regel — im llama.cpp-Modus ausgeblendet.
+        for param_key in BASELT_ONLY_PARAMS:
+            widgets = row_widgets.get(param_key)
+            if not isinstance(widgets, dict):
+                continue
+            for widget in widgets.values():
+                if widget is not None:
+                    try:
+                        widget.setVisible(basalt)
+                    except Exception:
+                        pass
+        # 3) Directory-Feld + Header: Im Basalt-Modus zeigt das Feld den
+        #    Basalt-Installations-Root (Header "Basalt directory"), im
+        #    llama.cpp-Modus llama_cpp_path. Reine Anzeige — die echte
+        #    Binary-Aufloesen bleibt in resolve_basalt()/get_binary_path().
+        header = getattr(window, "exe_dir_header", None)
+        exe_line = getattr(window, "exe_line", None)
+        if header is not None or exe_line is not None:
+            try:
+                from i18n import I18nManager
+                _gettext = I18nManager.get_instance().gettext
+            except Exception:
+                _gettext = lambda key: key
+            if header is not None:
+                try:
+                    header.setText(_gettext(
+                        "lbl_basalt_directory" if basalt else "lbl_exe_directory"))
+                except Exception:
+                    pass
+            if exe_line is not None:
+                try:
+                    if basalt:
+                        exe_line.setText(basalt_display_root(window))
+                    else:
+                        exe_line.setText(str(getattr(window, "llama_cpp_path", "") or ""))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _basalt_kv_args(window) -> list:
+    """--kv aus dem KV-Combo — nur bei Abweichung vom Default fp16.
+
+    Gleiche Regel wie die Sampling-Slider: unangetastete Controls
+    ueberschreiben Basalts modell-eigene Defaults nicht ("Each model takes
+    its own --kv values" — Engine-Help). Liegt das Combo auf fp16, fehlt
+    --kv im Base-Command und ein Custom-Commands-Feld-Eintrag laeuft via
+    Dedupe-Mechanik ungestoert durch; weicht das Combo ab, gewinnt der
+    Combo-Wert (BASELT_MANAGED_FLAGS-Dedupe).
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return []
+        slider_data = param_sliders.get("--kv")
+        if not isinstance(slider_data, dict):
+            return []
+        combo = slider_data.get("combo")
+        if combo is None:
+            return []
+        value = (combo.currentText() or "").strip()
+        if not value or value == BASELT_KV_DEFAULT:
+            return []
+        return ["--kv", value]
+    except Exception:
+        return []
+
+
+def _basalt_max_running_args(window) -> list:
+    """--max-running aus dem Slider — nur bei Abweichung vom Default 64.
+
+    Default 64 heisst "so viele Laeufe, wie das Modell zulaesst": dann
+    wird kein Flag gesendet und Basalts eigenes Default ("the model's
+    most") greift — gleiche Regel wie Sampling-Slider und --kv. Ein
+    fester Sende-Wert koennte das Modell-Cap ueberschreiten; Basalt
+    lehnt Starts mit zu vielen Slots ab (Engine-Fehlermeldung nennt
+    Modell + Limit); ueber dem Cap zu liegen ist eine bewusste
+    Bedienungs-Entscheidung.
+    """
+    try:
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return []
+        slider_data = param_sliders.get("--max-running")
+        if not isinstance(slider_data, dict):
+            return []
+        slider_widget = slider_data.get("slider")
+        if slider_widget is None:
+            return []
+        value = int(slider_widget.value())
+        if value == BASELT_MAX_RUNNING_DEFAULT:
+            return []
+        return ["--max-running", str(value)]
+    except Exception:
+        return []
+
+
+def _parse_basalt_kv_values(help_text: "str | None") -> list:
+    """KV-Werte aus dem Basalt-Engine-Help ziehen.
+
+    Das --kv-Flag ist ein Engine-Flag (nicht in `serve --help`); sein Help
+    listet die Wertezeilen als `--kv fp16|int8`, `--kv nvfp4`, ... —
+    rohr-getrennte Alternativen werden aufgesplittet. Reihenhaltend,
+    dedupliziert; leer wenn nichts gefunden.
+    """
+    import re
+    values = []
+    for match in re.finditer(r"--kv\s+([A-Za-z0-9_]+(?:\|[A-Za-z0-9_]+)*)", help_text or ""):
+        for value in match.group(1).split("|"):
+            if value and value not in values:
+                values.append(value)
+    return values
+
+
+def update_basalt_kv_options(window) -> None:
+    """KV-Combo mit den Werten aus dem Basalt-Binary-`--help` fuellen.
+
+    Aufgerufen bei Basalt-Modell-Auswahl, Preset-Load und Config-Load.
+    Schlägt das Parsen fehl (Binary nicht da, Help leer), bleibt die
+    Fallback-Liste aus BASELT_PARAM_DEFINITIONS stehen. Der aktuell
+    gewaehlte Wert ueberlebt die Neufuellung, wenn er noch gueltig ist;
+    Signale sind blockiert (kein on_param_changed waehrend des Aufbuens —
+    gleiches Muster wie update_cache_type_options).
+    """
+    try:
+        if not is_basalt_model(window):
+            return
+        param_sliders = getattr(window, "param_sliders", None)
+        if not isinstance(param_sliders, dict):
+            return
+        slider_data = param_sliders.get("--kv")
+        if not isinstance(slider_data, dict):
+            return
+        combo = slider_data.get("combo")
+        if combo is None:
+            return
+        values = list(BASELT_KV_FALLBACK)
+        binary = (resolve_basalt(window).get("binary") or "").strip()
+        if binary and Path(binary).is_file():
+            try:
+                proc = subprocess.run([binary, "--help"], capture_output=True,
+                                      text=True, timeout=5)
+                parsed = _parse_basalt_kv_values(proc.stdout or "")
+                if parsed:
+                    values = parsed
+            except Exception:
+                pass
+        current = combo.currentText()
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for value in values:
+                combo.addItem(value)
+            if current in values:
+                combo.setCurrentIndex(combo.findText(current))
+            else:
+                default_idx = combo.findText(BASELT_KV_DEFAULT)
+                combo.setCurrentIndex(default_idx if default_idx >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
+    except Exception:
+        pass
+
+
+def _basalt_sampling_args(window) -> list:
+    """Basalt-Sampling-Flags aus den Slidern — nur bei Abweichung vom Default.
+
+    Dieselben Slider-Quellen wie im llama.cpp-Zweig (--temp -> --temperature,
+    --repeat-penalty -> --repetition-penalty, --top-p/--top-k/--min-p unveraendert).
+    floats werden wie dort mit zwei Nachkommastellen formatiert, ints als
+    Ganzzahl. Unangetastete Slider senden nichts — Basalts Modell-file-Defaults
+    sollen nicht ueberschrieben werden, wenn der Nutzer sie nicht angefasst hat.
+    Fehlende Widgets/Definitionen werden uebersprungen (Test-Fakes).
+    """
+    args = []
+    param_sliders = getattr(window, "param_sliders", None)
+    if not isinstance(param_sliders, dict):
+        return args
+    definitions = getattr(window, "PARAM_DEFINITIONS", None) or {}
+    for param_key, (basalt_flag, is_float) in BASELT_SAMPLING_MAP.items():
+        config = definitions.get(param_key)
+        if not isinstance(config, dict):
+            continue
+        slider_data = param_sliders.get(param_key)
+        if not isinstance(slider_data, dict):
+            continue
+        try:
+            default = float(config.get("default", 0))
+            if is_float:
+                edit = slider_data.get("edit")
+                if edit is None:
+                    continue
+                value = float(edit.text())
+            else:
+                slider_widget = slider_data.get("slider")
+                if slider_widget is None:
+                    continue
+                value = float(slider_widget.value())
+            if abs(value - default) <= 0.01:
+                continue
+            args.append(basalt_flag)
+            args.append(f"{value:.2f}" if is_float else str(int(value)))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return args
+
+
+def _basalt_root(model_path: str = "", configured_binary: "str | None" = None):
+    """Basalt-Installations-Root aufloesen oder None.
+
+    Kandidaten (erste Trefferquelle mit <kandidat>/bin/basalt wins):
+      - konfiguriertes Binary selbst bzw. dessen Elternverzeichnis
+        (<root>/bin/basalt -> <root>)
+      - Modellverzeichnis bzw. dessen Eltern (<root>/models/X.basalt -> <root>)
+    """
+    candidates = []
+    if configured_binary:
+        p = Path(configured_binary)
+        candidates.append(p.parent if p.is_file() else p)
+        candidates.append(p.parent.parent)
+    if model_path:
+        m = Path(model_path)
+        candidates.append(m.parent)
+        candidates.append(m.parent.parent)
+    for directory in candidates:
+        try:
+            if (directory / "bin" / "basalt").is_file():
+                return directory
+        except OSError:
+            continue
+    return None
+
+
+def basalt_display_root(window) -> str:
+    """Anzeigewert fuer das Directory-Feld im Basalt-Modus: Installations-Root.
+
+    Prioritaet: window.basalt_path (config-Key `basalt_path`; Binary
+    `<root>/bin/basalt` -> `<root>`, Verzeichnis bleibt wie gesetzt),
+    sonst aus dem Modellpfad abgeleiteter Root
+    (<root>/models/X.basalt -> <root>), sonst leerer String.
+    """
+    configured = getattr(window, "basalt_path", None)
+    if configured:
+        p = Path(configured)
+        if p.is_file() and p.parent.name == "bin":
+            return str(p.parent.parent)
+        return str(p)
+    root = _basalt_root(getattr(window, "selected_model", "") or "", None)
+    return str(root) if root else ""
+
+
+def resolve_basalt(window) -> dict:
+    """Basalt-Binary, Venv-Python und Installations-Root bestimmen.
+
+    Binary-Prioritaet:
+      1. window.basalt_path (config-Key `basalt_path`), wenn vorhanden
+         (als Binary ODER als Installations-Root-Verzeichnis),
+      2. <root>/bin/basalt, aus dem Modellpfad abgeleitet,
+      3. `basalt` aus dem PATH, sonst nacktes "basalt".
+
+    `--python` wird nur angehaengt wenn <root>/.venv/bin/python3 (oder python)
+    existiert; sonst gilt Basalts eigener Default (.venv im Source-Tree,
+    sonst python3).
+
+    Returns:
+        dict mit Keys: binary (str), python (str|None), root (str|None)
+    """
+    configured = getattr(window, "basalt_path", None)
+    binary = None
+
+    if configured:
+        p = Path(configured)
+        if p.is_file():
+            binary = str(p)
+        elif p.is_dir() and (p / "bin" / "basalt").is_file():
+            binary = str(p / "bin" / "basalt")
+
+    root = _basalt_root(getattr(window, "selected_model", "") or "", configured)
+    if binary is None and root is not None:
+        binary = str(root / "bin" / "basalt")
+    if binary is None:
+        binary = shutil.which("basalt") or "basalt"
+
+    python = None
+    if root is not None:
+        for name in ("python3", "python"):
+            candidate = root / ".venv" / "bin" / name
+            if candidate.is_file():
+                python = str(candidate)
+                break
+
+    return {"binary": binary, "python": python, "root": str(root) if root else None}
+
 
 
 def get_current_args(window) -> list:
@@ -20,9 +528,38 @@ def get_current_args(window) -> list:
         list: Kommandozeilen-Parameter als String-Liste
     """
     exe_name = window.exe_combo.currentText()
+
+    if is_basalt_model(window):
+        # Basalt-Engine: `basalt serve MODEL.basalt [--python PY]`.
+        # Das Modell ist ein POSITIONALES Argument — weder `-m` (llama.cpp)
+        # noch `--model`. Basalt kennt keine der llama.cpp-Parameter unten
+        # (-ngl, --cache-type-*, --mmproj, --slot-save-path, ...), daher
+        # EARLY RETURN. Der Context-Size-Slider-Wert wird als
+        # --max-context angehaengt (llama.cpp-Aequivalent: -c). Die
+        # Sampling-Slider (--temp, --top-p, --top-k, --min-p,
+        # --repeat-penalty) werden ueber BASELT_SAMPLING_MAP als Basalt-Flags
+        # (--temperature, --repetition-penalty, ...) gesendet — nur bei
+        # Abweichung vom Default. Uebrige Basalt-eigene Tuning-Flags
+        # (--port, --kv, --ple-io, --vision, --alias, --max-running, ...)
+        # kommen aus dem Custom-Commands-Feld (angehaengt von
+        # get_full_args()).
+        info = resolve_basalt(window)
+        args = [info["binary"], "serve"]
+        if window.selected_model:
+            args.append(str(window.selected_model))
+        if info.get("python"):
+            args.extend(["--python", info["python"]])
+        ctx_value = _get_context_size(window)
+        if ctx_value is not None:
+            args.extend(["--max-context", str(ctx_value)])
+        args.extend(_basalt_kv_args(window))
+        args.extend(_basalt_max_running_args(window))
+        args.extend(_basalt_sampling_args(window))
+        return args
+
+    # llama.cpp-Engine: Binary + `-m <modell>` (bisheriges Verhalten).
     binary = get_binary_path(window)
     args = [binary or str(Path(window.llama_cpp_path) / "build" / "bin" / exe_name)]
-    
     # Modell-Pfad (nur einmal!)
     if window.selected_model:
         args.extend(["-m", window.selected_model])
@@ -136,66 +673,123 @@ def get_current_args(window) -> list:
     return args
 
 
+def _split_quoted_segments(line: str) -> list:
+    """Split one line into whitespace-separated segments, respecting quotes.
+
+    Quote characters are PRESERVED in the segments (only used for grouping),
+    so inner quotes of unquoted JSON like ``{"a":"b"}`` survive intact and
+    backslashes are never eaten (unlike shlex). Quoted sections never split
+    on whitespace: ``'{"think": false}'`` stays ONE segment.
+    """
+    segments = []
+    current = []
+    quote = None  # active quote character (' or ") or None
+    for ch in line:
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+            current.append(ch)
+        elif ch.isspace():
+            if current:
+                segments.append(''.join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        segments.append(''.join(current))
+    return segments
+
+
+def _strip_segment_quotes(segment: str) -> str:
+    """Strip surrounding quotes from a segment (old parser semantics).
+
+    - Whole segment quoted (``"value"`` / ``'value'``): strip the pair.
+    - ``--flag="value with spaces"`` (``=`` before any whitespace): strip
+      quotes around the value portion only.
+    """
+    if len(segment) >= 2:
+        if (segment.startswith("'") and segment.endswith("'")) or \
+           (segment.startswith('"') and segment.endswith('"')):
+            return segment[1:-1]
+    eq_idx = segment.find('=')
+    ws_idx = next((i for i, ch in enumerate(segment) if ch.isspace()), len(segment))
+    if eq_idx != -1 and segment.startswith('-') and eq_idx < ws_idx:
+        value_part = segment[eq_idx + 1:]
+        if len(value_part) >= 2:
+            if (value_part.startswith("'") and value_part.endswith("'")) or \
+               (value_part.startswith('"') and value_part.endswith('"')):
+                return segment[:eq_idx + 1] + value_part[1:-1]
+    return segment
+
+
 def _parse_custom_commands_text(text):
     """Parses custom command text field content into a list of command-line arguments.
-    
-    Handles space-separated 'key value' format and bare flags.
-    Lines starting with '-' that contain '=' are kept as-is (--flag=value as single arg).
-    Single-quoted values (e.g., '--key 'value with spaces'') are properly handled.
-    
+
+    Quote-aware split per line: a line may carry MULTIPLE flags
+    (``--port 8080 --kv int8`` -> 4 argv items, the old parser capped each
+    line at key+rest and swallowed everything after the first flag into one
+    value). Quoted values with spaces stay ONE argv element, ``--flag=value``
+    stays a single token. Lines starting with '#' are comments.
+
     Args:
         text: String content from custom_cmd_edit QTextEdit
-        
+
     Returns:
         list: List of command-line argument strings
     """
     if not text or not text.strip():
         return []
-    
+
     args = []
     for line in text.strip().split('\n'):
         line = line.strip()
         if not line or line.startswith('#'):  # Skip empty lines and comments
             continue
-        
-        # Only keep as a single arg when it's true '--flag=value' form: the '='
-        # must come before any whitespace. A line like "-ot 'exps=CPU'" contains
-        # '=' inside the QUOTED VALUE — it is 'key value' form and must be split,
-        # otherwise argv gets one token "-ot 'exps=CPU'" with literal quotes.
-        eq_idx = line.find('=')
-        ws_idx = next((i for i, ch in enumerate(line) if ch.isspace()), len(line))
-        if eq_idx != -1 and line.startswith('-') and eq_idx < ws_idx:
-            # Strip surrounding quotes from the whole line if present
-            if len(line) >= 2:
-                if (line.startswith("'") and line.endswith("'")) or \
-                   (line.startswith('"') and line.endswith('"')):
-                    line = line[1:-1]
-            # Strip quotes around the value portion (e.g., --jinja="value with spaces")
-            eq_idx = line.index('=')
-            value_part = line[eq_idx + 1:]
-            if len(value_part) >= 2:
-                if (value_part.startswith("'") and value_part.endswith("'")) or \
-                   (value_part.startswith('"') and value_part.endswith('"')):
-                    line = line[:eq_idx + 1] + value_part[1:-1]
-            args.append(line)
-        else:
-            # Space-separated: 'key value' or bare flag
-            parts = line.split(None, 1)
-            if len(parts) == 2:
-                key = parts[0]
-                value = parts[1]
-                # Strip surrounding quotes from value
-                if value and len(value) >= 2:
-                    if (value.startswith("'") and value.endswith("'")) or \
-                       (value.startswith('"') and value.endswith('"')):
-                        value = value[1:-1]
-                args.append(key)
-                args.append(value)
-            else:
-                # Single flag (no value) - just append the key
-                args.append(line)
-    
+        for segment in _split_quoted_segments(line):
+            args.append(_strip_segment_quotes(segment))
+
     return args
+
+
+# Flags, die der Basalt-Base-Command aus Slidern/Combos liefert und die
+# daher im Custom-Commands-Feld dedupliziert werden (Widget-Wert gewinnt).
+# --kv stammt aus dem KV-Combo, --max-running aus dem Slider (beide nur
+# bei Abweichung vom Default gesendet — liegt das Widget auf Default,
+# laeuft ein Custom-Eintrag durch).
+BASELT_MANAGED_FLAGS = {"--max-context", "--kv", "--max-running"} | {
+    flag for flag, _is_float in BASELT_SAMPLING_MAP.values()
+}
+
+
+def _dedupe_custom_managed(base_args: list, custom_args: list, managed_flags) -> list:
+    """Einträge fuer `managed_flags` entfernen, wenn base_args sie bereits liefert.
+
+    Slider-gelieferte Flags (Basalt: --max-context + Sampling-Flags) duerfen
+    im Custom-Commands-Feld nicht doppelt auftauchen — der Slider-Wert
+    gewinnt. Dedupliziert wird nur, wenn base_args das Flag tatsaechlich
+    liefert (bei Abweichung vom Default), damit benutzerdefinierte Einträge
+    fuer ungelieferte Flags unangetastet bleiben. Beide Formen werden
+    behandelt: `--flag value` (Wert-Element geht mit weg) und `--flag=value`.
+    """
+    provided = {tok for tok in base_args if tok in managed_flags}
+    if not provided or not custom_args:
+        return custom_args
+    result = []
+    skip_value = False
+    for tok in custom_args:
+        if skip_value:
+            skip_value = False
+            continue
+        if tok in provided:
+            skip_value = True  # Wert-Element gleich mit ueberspringen
+            continue
+        if any(tok.startswith(f + "=") for f in provided):
+            continue  # Ein-Token-Form ohne separates Wert-Element
+        result.append(tok)
+    return result
 
 
 def get_full_args(window) -> list:
@@ -218,6 +812,13 @@ def get_full_args(window) -> list:
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
         custom_text = window.custom_cmd_edit.toPlainText()
         custom_args = _parse_custom_commands_text(custom_text)
+        # Slider-gelieferte Flags deduplizieren (Basalt: --max-context +
+        # Sampling-Flags; Slider-Wert gewinnt). Bewusst NUR im Basalt-Modus:
+        # --top-p/--top-k/--min-p haben in beiden Engines denselben Namen,
+        # und im llama.cpp-Modus sollen benutzerdefinierte Einträge
+        # unangetastet durchlaufen (BASALT-PLAN.md, Item 8c).
+        if is_basalt_model(window):
+            custom_args = _dedupe_custom_managed(args, custom_args, BASELT_MANAGED_FLAGS)
         args.extend(custom_args)
 
     return args
@@ -252,15 +853,71 @@ def build_full_command(window, external_args: dict = None) -> str:
             pass
     
     # 3. Fallback: UI-Werte zusammengesetzt + externe Args (aus Custom Commands Feld)
-    args = get_current_args(window)
-    
-    # Custom Commands Feld auslesen (benutzerdefinierte Kommandozeilen-Argumente)
-    if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
-        custom_text = window.custom_cmd_edit.toPlainText()
-        custom_args = _parse_custom_commands_text(custom_text)
-        args.extend(custom_args)
-    
-    return " ".join(args)
+    return " ".join(get_full_args(window))
+
+
+# ---------------------------------------------------------------------------
+# Versions-Fingerprint fuer den Debug-Output: beantwortet "for all times"
+# welche Code-Version die GUI ausfuehrt (Git-Branch/Commit + dirty), ob die
+# Quelldatei NEUER ist als der GUI-Start (dann haelt sie alten Code im
+# Speicher -> Neustart noetig), und welches Engine-Binary inklusive
+# Modifikationszeit gestartet wird.
+# ---------------------------------------------------------------------------
+_GUI_START = datetime.now()
+_GIT_FINGERPRINT: "str | None" = None
+
+
+def _code_fingerprint() -> str:
+    """Git-Branch@Commit + dirty-Flag des Repos, in dem diese Datei liegt."""
+    global _GIT_FINGERPRINT
+    if _GIT_FINGERPRINT is not None:
+        return _GIT_FINGERPRINT
+    repo = Path(__file__).resolve().parent
+
+    def git(*args):
+        try:
+            r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=3)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    head = git("rev-parse", "--short", "HEAD")
+    dirty = "dirty" if git("status", "--porcelain") else "clean"
+    _GIT_FINGERPRINT = f"{branch or 'kein Git'}@{head or '?'} ({dirty})"
+    return _GIT_FINGERPRINT
+
+
+def _version_line() -> str:
+    """Eine Zeile: Git-Fingerprint + Source-mtime vs. GUI-Start + Warnung."""
+    src = Path(__file__)
+    try:
+        mod = datetime.fromtimestamp(src.stat().st_mtime)
+        mod_str = f"{mod:%Y-%m-%d %H:%M:%S}"
+    except OSError:
+        mod, mod_str = None, "?"
+    line = f"Code: {_code_fingerprint()} | {src.name} mod {mod_str} | GUI-Start {_GUI_START:%Y-%m-%d %H:%M:%S}"
+    if mod and mod > _GUI_START:
+        line += "  << ACHTUNG: Datei neuer als GUI-Start — alter Code im Speicher, GUI neu starten!"
+    return line
+
+
+def _binary_suffix(window) -> str:
+    """Geloestes Engine-Binary + dessen Modifikationszeit an die Engine-Zeile."""
+    try:
+        if is_basalt_model(window):
+            p = resolve_basalt(window).get("binary") or ""
+        else:
+            p = get_binary_path(window) or ""
+        if not p:
+            return " | Binary: (kein Pfad geloest)"
+        try:
+            mt = datetime.fromtimestamp(Path(p).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            return f" | Binary: {p} [mod {mt}]"
+        except OSError:
+            return f" | Binary: {p} (nicht gefunden)"
+    except Exception:
+        return ""
 
 
 def on_param_changed(window) -> None:
@@ -312,21 +969,23 @@ def on_param_changed(window) -> None:
             else:
                 cache_type_v = val
 
-    # Debug-Feld leeren und neue KV-Zeile + Kommando schreiben
+    # Debug-Feld leeren und Versions-Fingerprint + KV/Engine-Zeile + Kommando schreiben
     try:
         window.debug_text.clear()
-        window.debug_text.append(f"KV-K: {cache_type_k} | KV-V: {cache_type_v}")
+        window.debug_text.append(_version_line())
+        if is_basalt_model(window):
+            # Engine-Marker: macht sofort sichtbar, welcher Zweig aktiv ist
+            # (und ob die laufenade GUI-Instanz ueberhaupt diesen Code hat).
+            window.debug_text.append("Engine: basalt serve" + _binary_suffix(window))
+        else:
+            window.debug_text.append(f"KV-K: {cache_type_k} | KV-V: {cache_type_v}" + _binary_suffix(window))
     except Exception:
         pass
 
-    # Command direkt aus UI-Werten bauen — ohne laufenden Prozess zu berücksichtigen
-    args = get_current_args(window)
-
-    # Custom Commands Feld auslesen
-    if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
-        custom_text = window.custom_cmd_edit.toPlainText()
-        custom_args = _parse_custom_commands_text(custom_text)
-        args.extend(custom_args)
+    # Command direkt aus UI-Werten bauen — ohne laufenden Prozess zu berücksichtigen.
+    # get_full_args() liefert dieselbe argv-Liste wie der echte Start (inkl.
+    # Dedupe von --max-context gegen das Custom-Commands-Feld).
+    args = get_full_args(window)
 
     window.debug_text.append(" ".join(args))
 

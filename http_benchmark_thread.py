@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HTTP-based benchmark thread for llauncher - runs asynchronously with streaming support."""
 
-import json, os, select, socket, threading, time, re, traceback
+import json, os, select, socket, threading, time, re, traceback, uuid
 from pathlib import Path
 
 
@@ -16,7 +16,11 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 
 class HTTPBenchmarkRunner(QThread):
-    """Runs a single HTTP benchmark request without blocking the UI."""
+    """Runs a single HTTP benchmark request without blocking the UI.
+    
+    Compatible with both llama.cpp servers and Basalt servers, as both
+    support the OpenAI API with /v1/completions endpoints.
+    """
     
     output_signal = pyqtSignal(str)
     status_signal = pyqtSignal(str)
@@ -28,7 +32,7 @@ class HTTPBenchmarkRunner(QThread):
     SERVER_PORT = 8080
     SERVER_PATH = "/v1/completions"
     
-    def __init__(self, max_tokens: int = 64, server_pid: int = None, streaming: bool = False, model_path: str = None):
+    def __init__(self, max_tokens: int = 64, server_pid: int | None = None, streaming: bool = False, model_path: str = None):
         super().__init__()
         
         # Load config but DON'T emit signals yet (thread not started)
@@ -56,7 +60,7 @@ class HTTPBenchmarkRunner(QThread):
         self._context_content = ""  # Will be loaded in run()
         
         # Timing metrics for detailed reporting
-        self._metrics = {
+        self._metrics: dict = {
             "preload_time": None,
             "inference_time": None,
             "generation_time": None,
@@ -95,6 +99,11 @@ class HTTPBenchmarkRunner(QThread):
     
     def _apply_chat_template_to_prompt(self, prompt: str, model_path: str = None) -> str:
         if not model_path:
+            return prompt
+        if str(model_path).lower().endswith('.basalt'):
+            # Basalts /v1/completions fährt den Roh-Prompt fort — kein Chat-
+            # Template clientseitig; die Engine bringt ihr eigenes Template
+            # für die Chat-Endpunkte mit.
             return prompt
         try:
             from chat_templates import detect_model_family, apply_chat_template
@@ -228,6 +237,34 @@ class HTTPBenchmarkRunner(QThread):
             
         return cleaned
 
+    def _get_reasoning_effort(self) -> str:
+        """Get reasoning effort for Basalt models.
+        
+        Basalt requires explicit reasoning effort specification in queries.
+        Maximum reasoning ("max") is requested for benchmarks to match API performance.
+        
+        Valid Basalt values: none, low, medium, high, xhigh, max, maximum
+        """
+        # Check if model path indicates Basalt
+        if self.model_path and str(self.model_path).lower().endswith('.basalt'):
+            # Request maximum reasoning for Basalt benchmarks
+            return "max"
+        
+        # For llama.cpp models, no reasoning effort needed (default behavior)
+        return None
+    
+    def _is_basalt_model(self) -> bool:
+        """Check if the current model is a Basalt model."""
+        return bool(self.model_path and str(self.model_path).lower().endswith('.basalt'))
+    
+    @staticmethod
+    def _cache_bust_nonce() -> str:
+        """Eindeutige Nonce fuer Cache-Busting. Basalt nutzt den KV-Cache fuer
+        einen passenden Prompt-Praefix; eine pro Lauf eindeutige Nonce ganz
+        vorne erzwingt einen kalten Prefill (Server meldet prompt_ms, der
+        timings-Block mit Preload/Gen-Aufschluesselung ist vorhanden)."""
+        return f"[[bmk-{int(time.time())}-{uuid.uuid4().hex[:8]}]]"
+    
     def run(self):
         self.output_signal.emit(f"DEBUG: run() started!\n")
         
@@ -239,20 +276,68 @@ class HTTPBenchmarkRunner(QThread):
             self.raw_prompt = f"{self._context_content}\n\n{self.raw_prompt}"
             self.output_signal.emit(f"DEBUG: Combined prompt length: {len(self.raw_prompt)} chars\n")
         
+        # Cache busting: eine eindeutige Nonce ganz vorne macht jeden
+        # Benchmark-Lauf zum KALTEN Prefill. Basalt nutzt den KV-Cache fuer
+        # einen passenden Prompt-Praefix; ohne das wuerde ein wiederholter
+        # Benchmark-Prompt aus dem Cache kommen, die Engine meldet kein
+        # prompt_ms und der timings-Block (Preload/Gen-Aufschluesselung)
+        # fehlt komplett. Die Nonce sitzt VOR dem Chat-Template, damit sie
+        # auch bei chat-templated Prompts den Praefix bricht.
+        self.raw_prompt = f"{self._cache_bust_nonce()}\n{self.raw_prompt}"
+        
         # Build final prompt
         self.prompt = self._apply_chat_template_to_prompt(self.raw_prompt, self.model_path)
         self.output_signal.emit(f"DEBUG: Final prompt length: {len(self.prompt)} chars\n")
         
-        url = f"http://{self.SERVER_HOST}:{self.SERVER_PORT}{self.SERVER_PATH}"
+        # Actual server process (--port/--host) statt fest 8080 verfolgen —
+        # Basalt-Server und llama-server kennen beide Flags. Ohne
+        # server_pid greinen die Defaults (beide Engines: 8080).
+        host, port = self.SERVER_HOST, self.SERVER_PORT
+        if self.server_pid:
+            import psutil
+            try:
+                cmd = psutil.Process(int(self.server_pid)).cmdline()
+                for i, arg in enumerate(cmd):
+                    if arg == '--port' and i + 1 < len(cmd):
+                        port = int(cmd[i + 1])
+                    elif arg == '--host' and i + 1 < len(cmd):
+                        h = cmd[i + 1]
+                        host = '127.0.0.1' if h in ('0.0.0.0', '::', '*') else h
+            except (psutil.Error, OSError, ValueError):
+                pass
+        # Basalt requires /v1/chat/completions for reasoning support
+        # (/v1/completions explicitly has "no thinking")
+        if self._is_basalt_model():
+            path = "/v1/chat/completions"
+        else:
+            path = self.SERVER_PATH
+        url = f"http://{host}:{port}{path}"
         
-        data = {
-            "prompt": self.prompt,
-            "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
-            "stream": self.streaming,
-        }
+        if self._is_basalt_model():
+            # Basalt: Use chat completions format with reasoning_effort
+            # The /v1/completions endpoint doesn't support thinking/reasoning
+            data = {
+                "messages": [{"role": "user", "content": self.prompt}],
+                "reasoning_effort": self._get_reasoning_effort(),
+                "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
+                "stream": self.streaming,
+            }
+            # Sampling from the benchmark config — without these the server
+            # falls back to its defaults and results drift from the API.
+            if self.benchmark_cfg.get("temperature") is not None:
+                data["temperature"] = self.benchmark_cfg["temperature"]
+            if self.benchmark_cfg.get("top_p") is not None:
+                data["top_p"] = self.benchmark_cfg["top_p"]
+        else:
+            # llama.cpp: Use completions format (no reasoning needed)
+            data = {
+                "prompt": self.prompt,
+                "max_tokens": self.benchmark_cfg.get("max_tokens", 4096),
+                "stream": self.streaming,
+            }
         
         # Reset metrics for this benchmark run
-        self._metrics = {
+        self._metrics: dict = {
             "preload_time": None,
             "inference_time": None,
             "generation_time": None,
@@ -284,7 +369,6 @@ class HTTPBenchmarkRunner(QThread):
             
             with urllib.request.urlopen(req, timeout=300) as response:
                 self._sock = response.fp.raw._sock  # Store for cancellation unblocking
-                start_response = time.time()
                 try:
                     raw = response.read().decode('utf-8')
                 except Exception as e:
@@ -293,18 +377,30 @@ class HTTPBenchmarkRunner(QThread):
                         return
                     raise
                 result = json.loads(raw)
-            
+
             # Check if cancelled while reading
             if self._cancelled:
                 return
-            
+
+            # End-to-end request time: send -> full response read. In
+            # non-streaming mode the server sends headers+body only after
+            # generation finished, so everything between start_time and here
+            # is prefill + generation. Timing from "after urlopen returned"
+            # would yield ~0s (body already buffered) and inflate TPS.
             total_time = time.time() - start_time
             
-            # Calculate actual HTTP request timing (includes network latency)
-            http_request_time = time.time() - start_response
-            
             if 'choices' in result and len(result['choices']) > 0:
-                text = result['choices'][0].get('text', '')
+                choice = result['choices'][0]
+                if self._is_basalt_model():
+                    # Basalt /v1/chat/completions: answer in message.content,
+                    # thinking separately in message.reasoning_content — there
+                    # is no 'text' field (that is the /v1/completions format).
+                    msg = choice.get('message') or {}
+                    text = msg.get('content') or ''
+                    reasoning = msg.get('reasoning_content') or ''
+                else:
+                    text = choice.get('text', '')
+                    reasoning = ''
                 cleaned_text = self._clean_text_for_display(text)
                 
                 # Server-reported timing from llama.cpp's usage field
@@ -313,6 +409,16 @@ class HTTPBenchmarkRunner(QThread):
                 # Try to get timing from JSON response first (llama.cpp may or may not send it)
                 prompt_eval_ms = usage.get('prompt_eval_time', 0)
                 eval_ms = usage.get('eval_time', 0)
+                
+                # Basalt sends no eval_time in usage, but a llama.cpp-style
+                # `timings` block with exact generation/prefill times.
+                # predicted_n counts reasoning+answer tokens — the same set
+                # as usage.completion_tokens, so TPS stays consistent.
+                timings = result.get('timings') or {}
+                if not eval_ms and timings.get('predicted_ms'):
+                    eval_ms = float(timings['predicted_ms'])
+                if not prompt_eval_ms and timings.get('prompt_ms'):
+                    prompt_eval_ms = float(timings['prompt_ms'])
                 
                 # Determine token count source for logging and metrics
                 # First calculate completion_tokens from usage data
@@ -334,19 +440,27 @@ class HTTPBenchmarkRunner(QThread):
                 if eval_ms > 0:
                     tps = completion_tokens / (eval_ms / 1000)
                 else:
-                    # eval_time missing from JSON - use HTTP timing as fallback
-                    # Assume most of the request time was generation time
-                    gen_time = http_request_time * 1000  # Convert to ms
-                    tps = completion_tokens / gen_time * 1000 if gen_time > 0 else 0
+                    # eval_time missing from JSON (llama.cpp/Basalt send only
+                    # token counts in usage) - fall back to end-to-end request
+                    # time. That includes prefill, so it slightly UNDERestimates
+                    # pure generation TPS; the emitted line is marked [estimated].
+                    tps = completion_tokens / total_time if total_time > 0 else 0
                 
                 # Log values for debugging TPS calculation
-                self.output_signal.emit(f"DEBUG: Standard benchmark - completion_tokens={completion_tokens}, eval_ms={eval_ms}, tps={tps:.2f}\n")
+                self.output_signal.emit(f"DEBUG: Standard benchmark - completion_tokens={completion_tokens}, eval_ms={eval_ms}, total_time={total_time:.3f}s, tps={tps:.2f}\n")
                 
                 # Save to _metrics so UI can access it (FIX: was missing!)
                 self._metrics["completion_tokens"] = completion_tokens
                 self._metrics["total_tokens"] = total_tokens
+                self._metrics["prefill_tokens"] = prefill_tokens if prefill_tokens else None
                 self._metrics["eval_time"] = eval_ms / 1000 if eval_ms > 0 else None  # Store as seconds or None
                 self._metrics["prompt_eval_time"] = prompt_eval_ms / 1000 if prompt_eval_ms > 0 else None
+                # Basalt timings: new vs cached prompt tokens (prefill rate must
+                # use prompt_n — prompt_ms covers only the newly read tokens)
+                if timings.get('prompt_n') is not None:
+                    self._metrics["prefill_tokens_new"] = int(timings['prompt_n'])
+                if timings.get('cache_n') is not None:
+                    self._metrics["cache_tokens"] = int(timings['cache_n'])
                 
                 # Ensure total_tokens is properly converted to int for display
                 total_tokens_int = int(total_tokens) if total_tokens else 0
@@ -364,37 +478,35 @@ class HTTPBenchmarkRunner(QThread):
                 if eval_ms > 0:
                     gen_per_token = (eval_ms / completion_tokens) if completion_tokens > 0 else 0
                     self.output_signal.emit(f"eval time = {eval_ms:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {tps:.2f} tokens per second)\n")
-                elif completion_tokens and http_request_time > 0:
-                    # eval_ms not available - estimate from HTTP timing
-                    gen_time = http_request_time * 1000
-                    gen_per_token = (gen_time / completion_tokens) if completion_tokens > 0 else 0
-                    estimated_tps = completion_tokens / gen_time * 1000 if gen_time > 0 else 0
-                    self.output_signal.emit(f"eval time = {gen_time:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {estimated_tps:.2f} tokens per second) [estimated]\n")
+                elif completion_tokens and total_time > 0:
+                    # eval_ms not available - estimate from end-to-end request time
+                    gen_time = total_time * 1000
+                    gen_per_token = gen_time / completion_tokens
+                    self.output_signal.emit(f"eval time = {gen_time:.2f} ms / {completion_tokens} tokens ({gen_per_token:.2f} ms per token, {tps:.2f} tokens per second) [estimated]\n")
                 
-                if total_time and total_tokens_int:
-                    total_ms = http_request_time * 1000
-                    total_per_token = (total_ms / total_tokens_int) if total_tokens_int > 0 else 0
+                if total_time > 0 and total_tokens_int:
+                    total_ms = total_time * 1000
+                    total_per_token = total_ms / total_tokens_int
                     self.output_signal.emit(f"total time = {total_ms:.2f} ms / {total_tokens_int} tokens\n")
                 
                 # Emit detailed metrics to UI - format like llama.cpp output
                 self.output_signal.emit(f"\n[DETAILED BENCHMARK METRICS]\n")
 
                 if eval_ms and completion_tokens:
-                    gen_per_token = (eval_ms / completion_tokens) if completion_tokens > 0 else 0
-                    tps = completion_tokens / (eval_ms / 1000) if eval_ms > 0 else 0
+                    gen_per_token = eval_ms / completion_tokens
                     self.output_signal.emit(f"✓ Generation time:    {eval_ms/1000:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS)")
-                elif completion_tokens:
-                    # eval_ms missing from JSON - use HTTP timing as fallback
-                    gen_t = http_request_time * 1000
-                    gen_per_token = (gen_t / completion_tokens) if completion_tokens > 0 else 0
-                    tps = completion_tokens / gen_t * 1000 if gen_t > 0 else 0
-                    self.output_signal.emit(f"✓ Generation time:    {gen_t/1000:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS) [estimated]")
+                elif completion_tokens and total_time > 0:
+                    # eval_ms missing from JSON - estimate from end-to-end request time
+                    gen_per_token = (total_time * 1000) / completion_tokens
+                    self.output_signal.emit(f"✓ Generation time:    {total_time:.3f}s / {completion_tokens} tokens ({gen_per_token:.2f} ms/token, {tps:.2f} TPS) [estimated]")
                 
-                if total_tokens_int:
-                    avg_time = (http_request_time * 1000) / total_tokens_int if total_tokens_int > 0 else 0
-                    tps_total = total_tokens_int / http_request_time if http_request_time > 0 else 0
-                    self.output_signal.emit(f"✓ Total time:         {http_request_time:.3f}s / {total_tokens_int} tokens ({avg_time:.2f} ms/token, {tps_total:.2f} TPS)\n")
+                if total_tokens_int and total_time > 0:
+                    avg_time = (total_time * 1000) / total_tokens_int
+                    tps_total = total_tokens_int / total_time
+                    self.output_signal.emit(f"✓ Total time:         {total_time:.3f}s / {total_tokens_int} tokens ({avg_time:.2f} ms/token, {tps_total:.2f} TPS)\n")
                 
+                if reasoning:
+                    self.output_signal.emit(f"\n[REASONING]\n{reasoning}\n")
                 self.output_signal.emit(cleaned_text)
                 # Ensure numeric types before emitting signal
                 self.finished_signal.emit(float(tps), int(completion_tokens))
@@ -415,7 +527,6 @@ class HTTPBenchmarkRunner(QThread):
         
         try:
             request_start = time.time()
-            start_time = request_start
             token_count = 0
             last_token_time = request_start
             first_token_time = None
@@ -432,17 +543,26 @@ class HTTPBenchmarkRunner(QThread):
             self._conn = conn  # Store for cancellation
             
             conn.request("POST", parsed.path, body=data_json, headers={'Content-Type': 'application/json'})
+            # Python >= 3.14: getresponse() macht den Socket unabhängig von der
+            # Connection — conn.sock ist danach None. VORHER sichern: select()
+            # und cancel() (Socket-Shutdown) brauchen den fd.
+            self._sock = conn.sock
+            if self._sock is None:
+                raise RuntimeError("no socket available for streaming (cancellation impossible)")
             response = conn.getresponse()
             
-            # Socket is created lazily by http.client during request() - get it after connection is established
-            self._sock = conn.sock if conn.sock else None
-            
-            # Set a short timeout on the socket so select() can interrupt
-            if self._sock:
-                self._sock.settimeout(0.5)  # 500ms timeout = responsive cancellation
+            # Hier KEIN Socket-Timeout setzen: ein Timeout innerhalb eines
+            # gepufferten Reads vergiftet den http.client-Reader dauerhaft
+            # ("cannot read from timed out object"). Warten passiert über
+            # select(); Abbruch über cancel(), das den Socket schliesst und
+            # damit den blockierten Read unten unterbricht.
             
             buffer = b""
-            data_line = None  # Track last parsed JSON line for metrics extraction
+            data_line = None  # Track last parsed JSON line for [DONE] detection
+            last_chunk_elapsed = None  # elapsed time of the last text chunk
+            stream_usage = None  # server usage block from the final chunk
+            stream_timings = None  # Basalt: llama.cpp-style timings on the final chunk
+            reasoning_started = False  # [REASONING] header emitted once
             
             while True:
                 if self._cancelled:
@@ -451,32 +571,29 @@ class HTTPBenchmarkRunner(QThread):
                 # Use select() to check if socket has data or is closed
                 try:
                     readable, _, errored = select.select([self._sock], [], [self._sock], 0.5)
-                    
-                    # Check for errors first
-                    if errored:
-                        self.output_signal.emit("Warning: Socket error during streaming\n")
-                        break
-                    
-                    if not readable:
-                        # No data available in 0.5s - check for cancellation
-                        continue
-                    
-                    # Read available data non-blockingly
-                    try:
-                        chunk = response.read(8192)
-                    except Exception as e:
-                        if self._cancelled:
-                            break
-                        raise
+                except (OSError, ValueError):
+                    # Socket wurde von cancel() geschlossen — ruhig beenden
+                    break
                 
-                except socket.timeout:
-                    # Timeout is expected - just means no data yet
+                # Check for errors first
+                if errored:
+                    self.output_signal.emit("Warning: Socket error during streaming\n")
+                    break
+                
+                if not readable:
+                    # No data available in 0.5s - check for cancellation
                     continue
-                except (ConnectionResetError, BrokenPipeError) as e:
+                
+                # SSE ist zeilenbasiert: readline() liefert, sobald ein
+                # ganzer Frame eintrifft. response.read(8192) würde auf
+                # 8192 Bytes warten und die Live-Ausgabe blockieren.
+                try:
+                    chunk = response.readline()
+                except Exception:
                     if self._cancelled:
                         break
                     raise
-            
+                
                 if not chunk:
                     break
                 
@@ -495,21 +612,40 @@ class HTTPBenchmarkRunner(QThread):
                     
                     try:
                         json_data = json.loads(data_line)
-                        text = json_data.get('choices', [{}])[0].get('text', '')
                         
-                        if text:
-                            # First token arrival (preload/prefill time)
+                        # Capture server usage: llama.cpp and Basalt both put it
+                        # TOP-LEVEL on the final chunk (which has empty text),
+                        # so this must run for every chunk, not just text ones.
+                        chunk_usage = json_data.get('usage')
+                        if chunk_usage:
+                            stream_usage = chunk_usage
+                        chunk_timings = json_data.get('timings')
+                        if chunk_timings:
+                            stream_timings = chunk_timings
+                        
+                        choice = (json_data.get('choices') or [{}])[0]
+                        if self._is_basalt_model():
+                            # Basalt streams chat deltas: content = answer,
+                            # reasoning_content = thinking. No 'text' field.
+                            delta = choice.get('delta') or {}
+                            text = delta.get('content') or ''
+                            reasoning = delta.get('reasoning_content') or ''
+                        else:
+                            text = choice.get('text', '')
+                            reasoning = ''
+                        
+                        if text or reasoning:
+                            # Generation window: first -> last generated chunk.
+                            # Reasoning deltas count as generation activity.
+                            now_elapsed = time.time() - request_start
                             if first_token_time is None:
-                                first_token_time = time.time() - request_start
+                                first_token_time = now_elapsed  # prefill/TTFT ended
+                            last_chunk_elapsed = now_elapsed
                             
                             # Accumulate full response text to count tokens correctly at the end
-                            self._stream_buffer += text
+                            self._stream_buffer += text + reasoning
                             cleaned = self._clean_text_for_display(text)
-                            
-                            # Track generation time
-                            current_time = time.time() - request_start
-                            if self._metrics["generation_time"] is None or current_time < self._metrics["generation_time"]:
-                                self._metrics["generation_time"] = current_time - first_token_time if first_token_time else current_time
+                            cleaned_reasoning = self._clean_text_for_display(reasoning)
                             
                             # Update token count for progress bar (4 chars ≈ 1 token)
                             estimated_tokens = len(self._stream_buffer) // 4
@@ -517,13 +653,15 @@ class HTTPBenchmarkRunner(QThread):
                             
                             now = time.time()
                             if now - last_token_time >= 0.5:
-                                elapsed = now - start_time
-                                if elapsed > 0:
-                                    # We don't calculate TPS here yet; we do it at the end with total count
-                                    self.status_signal.emit(f"[Streaming...]")
+                                self.status_signal.emit("[Streaming...]")
                                 last_token_time = now
                             
                             # Emit cleaned chunks for live viewing
+                            if reasoning and not reasoning_started:
+                                self.output_signal.emit("\n[REASONING]\n")
+                                reasoning_started = True
+                            if cleaned_reasoning:
+                                self.output_signal.emit(cleaned_reasoning)
                             if cleaned:
                                 self.output_signal.emit(cleaned)
                     except json.JSONDecodeError:
@@ -534,10 +672,6 @@ class HTTPBenchmarkRunner(QThread):
             
             # After streaming loop
             inference_end = time.time() - request_start
-            if not self._metrics["inference_time"]:
-                self._metrics["inference_time"] = inference_end
-            else:
-                self._metrics["inference_time"] = min(self._metrics["inference_time"], inference_end)  # Keep faster measurement
             
             if self._stream_buffer:
                 # Accumulate final full text for counting
@@ -546,50 +680,70 @@ class HTTPBenchmarkRunner(QThread):
             else:
                 full_text = ""
             
-            # Count tokens from the complete accumulated response
-            # Use a heuristic (len // 4) as a fallback if no server-side usage provided
-            token_count = len(full_text) // 4 if full_text else 0
+            # Token count: server-reported completion_tokens preferred,
+            # char-based heuristic (len // 4) only as fallback.
+            if stream_usage and stream_usage.get('completion_tokens'):
+                token_count = int(stream_usage['completion_tokens'])
+            else:
+                token_count = len(full_text) // 4 if full_text else 0
             
-            # Calculate TPS based on generated tokens and generation time
-            generation_time = self._metrics["generation_time"] or inference_end
+            # Generation time = window from first to last generated chunk
+            # (excludes prefill). Fall back to full inference time when the
+            # window is unavailable or degenerate (e.g. a single chunk).
+            if (first_token_time is not None and last_chunk_elapsed is not None
+                    and last_chunk_elapsed > first_token_time):
+                generation_time = last_chunk_elapsed - first_token_time
+            else:
+                generation_time = inference_end
+            
             tps = token_count / generation_time if generation_time > 0 else 0
             
-            # Also check for server-side usage info in SSE stream (llama.cpp may send it)
-            try:
-                if data_line and data_line != '[DONE]':
-                    json_data = json.loads(data_line)
-                    if 'choices' in json_data and len(json_data['choices']) > 0:
-                        choice = json_data['choices'][0]
-                        usage = choice.get('usage', {})
-                        
-                        # Update metrics with server-provided data (ensure numeric types)
-                        if usage.get('completion_tokens'):
-                            token_count = int(usage['completion_tokens'])
-                        
-                        if usage.get('prompt_tokens'):
-                            self._metrics["prefill_tokens"] = int(usage['prompt_tokens'])
-                        
-                        if usage.get('prompt_eval_time'):
-                            self._metrics["prompt_eval_time"] = float(usage['prompt_eval_time']) / 1000
-                        
-                        if usage.get('eval_time'):
-                            self._metrics["eval_time"] = float(usage['eval_time']) / 1000
-                        
-                        # Recalculate TPS with server-provided tokens (ensure numeric types)
-                        generation_time = self._metrics["generation_time"] or inference_end
-                        tps = float(token_count) / float(generation_time) if generation_time > 0 else 0
-                        
-            except (json.JSONDecodeError, KeyError):
-                pass  # Continue with local estimation
+            # Server-provided usage metrics. llama.cpp/Basalt send token counts
+            # only, but honour timing fields if a future server provides them —
+            # server eval_time is authoritative when present.
+            if stream_usage:
+                if stream_usage.get('prompt_tokens'):
+                    self._metrics["prefill_tokens"] = int(stream_usage['prompt_tokens'])
+                if stream_usage.get('prompt_eval_time'):
+                    self._metrics["prompt_eval_time"] = float(stream_usage['prompt_eval_time']) / 1000
+                if stream_usage.get('eval_time'):
+                    server_eval_s = float(stream_usage['eval_time']) / 1000
+                    if server_eval_s > 0:
+                        self._metrics["eval_time"] = server_eval_s
+                        generation_time = server_eval_s
+                        tps = token_count / generation_time if generation_time > 0 else 0
+            
+            # Basalt sends no eval_time in usage, but the final chunk carries a
+            # llama.cpp-style `timings` block with exact generation/prefill
+            # times — more accurate than the first->last chunk window.
+            if stream_timings and not (stream_usage and stream_usage.get('eval_time')):
+                if stream_timings.get('predicted_ms'):
+                    server_eval_s = float(stream_timings['predicted_ms']) / 1000
+                    if server_eval_s > 0:
+                        self._metrics["eval_time"] = server_eval_s
+                        generation_time = server_eval_s
+                        tps = token_count / generation_time if generation_time > 0 else 0
+                if stream_timings.get('prompt_ms') and not (stream_usage and stream_usage.get('prompt_eval_time')):
+                    self._metrics["prompt_eval_time"] = float(stream_timings['prompt_ms']) / 1000
             
             # Update metrics
             self._metrics.update({
                 "preload_time": first_token_time,
                 "inference_time": inference_end,
-                "generation_time": self._metrics["generation_time"] or inference_end,
+                "generation_time": generation_time,
                 "completion_tokens": token_count,
-                "total_tokens": self._metrics["prefill_tokens"] + token_count if self._metrics["prefill_tokens"] else token_count,
+                "total_tokens": (self._metrics["prefill_tokens"] or 0) + token_count,
             })
+            
+                        # Emit output JSON with total_tokens and prefill_tokens for Basalt mode
+            output_json = {
+                "total_tokens": self._metrics.get("total_tokens", 0),
+                "prefill_tokens": self._metrics.get("prefill_tokens", 0),
+                "completion_tokens": self._metrics.get("completion_tokens", 0),
+                "generation_time": self._metrics.get("generation_time", 0),
+                "tps": tps
+            }
+            self.output_signal.emit(f"\n[OUTPUT JSON]\n{json.dumps(output_json, indent=2)}\n")
             
             self.status_signal.emit(f"Completed: {token_count} tokens, TPS: {tps:.2f}")
             # Ensure numeric types before emitting signal
@@ -603,6 +757,9 @@ class HTTPBenchmarkRunner(QThread):
             if not self._cancelled:
                 self.output_signal.emit(f"Error: {e}\n")
             self._metrics["total_time"] = self._server_log_metrics.get('total_time_ms') / 1000 if self._server_log_metrics.get('total_time_ms') else None
+            # Finished-Signal auch im Fehlerpfad — sonst bleibt die UI
+            # dauerhaft im Benchmark-Zustand hängen.
+            self.finished_signal.emit(0, 0)
 
         # Update completion_tokens and total_tokens from server logs
         if self._server_log_metrics.get('gen_tokens'):
