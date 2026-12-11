@@ -643,8 +643,10 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertTrue(is_basalt_model(self.window))
 
     def test_placeholder_selection_does_not_save_config(self):
-        # Der Placeholder-Eintrag ist keine echte Auswahl — kein Config-Save
-        self.window.on_exe_changed('llama.cpp nicht gefunden')
+        # Der Placeholder-Eintrag ist keine echte Auswahl — kein Config-Save.
+        # Der Eintrag traegt den stabilen Marker (Anzeigetext ist uebersetzt).
+        from gguf_utils import EXE_NOT_FOUND
+        self.window.on_exe_changed(EXE_NOT_FOUND)
         cfg_path = self.home / '.llauncher' / 'config.json'
         if cfg_path.exists():
             cfg = json.loads(cfg_path.read_text())

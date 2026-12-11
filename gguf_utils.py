@@ -684,6 +684,24 @@ KNOWN_LLAMA_ARCHITECTURES = {
 }
 
 
+# Stabiler Marker fuer den Combo-Eintrag "keine Engine gefunden". Der
+# Anzeigetext des Eintrags ist uebersetzt (Locale-Key exe_not_found);
+# interne Checks vergleichen itemData gegen diese Konstante, niemals gegen
+# den Anzeigetext.
+EXE_NOT_FOUND = "__engine_not_found__"
+
+
+def combo_is_not_found(combo) -> bool:
+    """True, wenn der aktuelle Combo-Eintrag der Engine-nicht-gefunden-
+    Marker ist (itemData-Vergleich; der Anzeigetext ist uebersetzt)."""
+    if combo is None:
+        return False
+    try:
+        return combo.currentData() == EXE_NOT_FOUND
+    except Exception:
+        return False
+
+
 def get_binary_path(window) -> str | None:
     """Resolve the configured llama-server binary path from the main window.
 
@@ -691,7 +709,7 @@ def get_binary_path(window) -> str | None:
     """
     try:
         exe_name = window.exe_combo.currentText()
-        if not exe_name or exe_name == "llama.cpp nicht gefunden":
+        if not exe_name or combo_is_not_found(window.exe_combo):
             return None
         cpp_path = window.llama_cpp_path
         # Try exe_line first (set by fork switch or browse)

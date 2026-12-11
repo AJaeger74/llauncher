@@ -166,7 +166,7 @@ class AutoFollowTextEdit(QTextEdit):
             scrollbar.setValue(scrollbar.maximum())
 
 
-from gguf_utils import get_cpu_count
+from gguf_utils import get_cpu_count, combo_is_not_found
 from storage import load_config, apply_preset, load_benchmarks
 from gpu_monitor import GPUMonitor, update_gpu_display
 from float_slider_sync import create_float_slider, create_int_slider
@@ -249,7 +249,7 @@ def build_llauncher_ui(window):
     window.model_combo.activated.connect(lambda idx: window.on_model_selected_from_index(idx))
     
     window.mmproj_line = QLineEdit()
-    window.mmproj_line.setPlaceholderText("Optional: mmproj für Vision-Modelle")
+    window.mmproj_line.setPlaceholderText(gettext("placeholder_mmproj"))
     window.mmproj_line.textChanged.connect(window._update_mmproj_validation)
     
     paths_layout.addRow(gettext("lbl_exe_select"), window.exe_combo)
@@ -837,7 +837,7 @@ def build_llauncher_ui(window):
         file_path, _ = QFileDialog.getSaveFileName(
             window, gettext("msg_benchmark_exported"),
             str(Path.home() / "Downloads" / "benchmarks.csv"),
-            "CSV (*.csv);;JSON (*.json);;All Files (*)"
+            f"CSV (*.csv);;JSON (*.json);;{gettext('filter_all_files')}"
         )
         
         if not file_path:
@@ -905,6 +905,13 @@ def setup_timers_and_load(window):
     Args:
         window: llauncher QMainWindow Instance (wird modifiziert)
     """
+    try:
+        from i18n import I18nManager
+        _gettext = I18nManager.get_instance().gettext
+    except Exception:
+        def _gettext(key):
+            return key
+
     # Timer für sekundliche Prüfung auf externe Prozesse
     window.process_check_timer = QTimer()
     window.process_check_timer.setInterval(1000)  # 1 Sekunde
@@ -944,7 +951,7 @@ def setup_timers_and_load(window):
                 if exe_index >= 0:
                     window.exe_combo.setCurrentIndex(exe_index)
     except Exception as e:
-        window.debug_text.append(f"⚠ Fehler beim Laden der Binary aus Config: {e}")
+        window.debug_text.append(f"⚠ {_gettext('msg_binary_load_config_failed').format(error=e)}")
     
     # Fallback-Default: llama-server wenn noch nichts ausgewählt wurde
     if not window.exe_combo.currentText():
@@ -954,13 +961,13 @@ def setup_timers_and_load(window):
     
     # Cache-Type K/V Dropdowns nach Startup initialisieren (Signal feuert nicht bei programmatischer Auswahl!)
     exe_name = window.exe_combo.currentText().strip()
-    if exe_name and exe_name != "llama.cpp nicht gefunden":
+    if exe_name and not combo_is_not_found(window.exe_combo):
         from gguf_utils import get_binary_path
         exe_full_path = get_binary_path(window)
         try:
             window.update_cache_type_options(exe_full_path)
         except Exception as e:
-            window.debug_text.append(f"⚠ Cache-Type initialisieren fehlgeschlagen: {e}")
+            window.debug_text.append(f"⚠ {_gettext('msg_cache_type_init_failed').format(error=e)}")
     
     # Model dropdown neu laden
     window.update_model_dropdown()

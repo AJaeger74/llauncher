@@ -283,9 +283,8 @@ def on_model_selected(window, model_name: str) -> None:
         window.debug_text.append(f"\U0001f4e6 {gettext('msg_model_selected')}: {model_path.name} ({size_str})")
         window.debug_text.append(f"  Engine: basalt serve {model_path.name}")
         window.debug_text.append(f"  {gettext('debug_context_length')}   {ctx_length or gettext('msg_not_found')}")
-        window.debug_text.append("  Hinweis: Context Size laeuft als --max-context vom Slider.")
-        window.debug_text.append("  Uebrige Basalt-Flags (--kv, --vision, --alias, ...) ueber das")
-        window.debug_text.append("  Custom-Commands-Feld setzen.")
+        window.debug_text.append("  " + gettext("debug_basalt_hint_context"))
+        window.debug_text.append("  " + gettext("debug_basalt_hint_flags"))
         window.debug_text.append("\u2500" * 60)
         window.debug_text.append("")
 

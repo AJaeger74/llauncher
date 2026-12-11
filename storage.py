@@ -281,8 +281,9 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # 2. Fallback: selected_exe nicht im Preset ODER Pfad-Auflösung fehlgeschlagen → exe_combo verwenden
     if full_exe is None or not full_exe.exists():
         if hasattr(window, 'exe_combo') and window.exe_combo.count() > 0:
+            from gguf_utils import combo_is_not_found
             selected_name = window.exe_combo.currentText()
-            if selected_name and selected_name != "llama.cpp nicht gefunden":
+            if selected_name and not combo_is_not_found(window.exe_combo):
                 full_exe = Path(window.llama_cpp_path) / selected_name
                 if not full_exe.exists():
                     full_exe = Path(window.llama_cpp_path) / "build" / selected_name
@@ -323,7 +324,9 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         else:
             # Modell nicht im Dropdown gefunden — trotzdem selected_model setzen und warnen
             if hasattr(window, "debug_text") and window.debug_text:
-                window.debug_text.append(f"  ⚠️ Modell '{model_name}' nicht im Dropdown gefunden")
+                from i18n import I18nManager
+                _gettext = I18nManager.get_instance().gettext
+                window.debug_text.append(f"  ⚠️ {_gettext('msg_model_not_in_dropdown').format(model_name=model_name)}")
 
         # Architektur-Prüfung: IMMER durchführen (auch wenn Modell nicht im Dropdown war).
         # Nur statische Liste — ein Treffer bedeutet "nicht bekannt", kein harter Fehler.
@@ -348,7 +351,9 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         except Exception as e:
             sys.stderr.write(f"[preset arch check] ERROR: {e}\n")
             if hasattr(window, "debug_text") and window.debug_text:
-                window.debug_text.append(f"  ⚠️ Architektur-Check fehlgeschlagen: {e}")
+                from i18n import I18nManager
+                _gettext = I18nManager.get_instance().gettext
+                window.debug_text.append(f"  ⚠️ {_gettext('msg_arch_check_failed').format(error=e)}")
 
     # mmproj setzen (voller Pfad! - immer setzen, nicht nur wenn existiert!)
     mmproj_path = preset.get("mmproj_path", "")

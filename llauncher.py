@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info
+from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found
 from help_parser import parse_cache_type_options
 from storage import (
     load_config, save_config, load_presets, save_presets,
@@ -690,7 +690,7 @@ class llauncher(QMainWindow):
             command = self.build_full_command()
             self.debug_text.setText(command)
         except Exception as e:
-            self.debug_text.append(f"⚠️ Konnte Debug-Ausgabe nicht aktualisieren: {e}")
+            self.debug_text.append(f"⚠️ {gettext('msg_debug_update_failed').format(error=e)}")
         
         if external_args is not None:
             self.debug_text.append(translatable("msg_loaded_params", pid=pid_found, count=len(external_args)))
@@ -738,7 +738,7 @@ class llauncher(QMainWindow):
             # Basalt-Modus: Installations-Root waehlen (enthaelt bin/basalt).
             # Der Wert geht nach basalt_path — NICHT nach llama_cpp_path.
             start = basalt_display_root(self) or str(Path.home())
-            dialog = QFileDialog(self, "Basalt-Verzeichnis wählen", start)
+            dialog = QFileDialog(self, gettext("dlg_select_basalt_dir"), start)
             dialog.setFileMode(QFileDialog.FileMode.Directory)
             if dialog.exec():
                 selected_paths = dialog.selectedFiles()
@@ -749,7 +749,7 @@ class llauncher(QMainWindow):
                     self.exe_line.setText(path)
                     self.on_param_changed()
             return
-        dialog = QFileDialog(self, "llama.cpp Verzeichnis wählen", self.llama_cpp_path)
+        dialog = QFileDialog(self, gettext("dlg_select_llamacpp_dir"), self.llama_cpp_path)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         if dialog.exec():
             selected_paths = dialog.selectedFiles()
@@ -763,7 +763,7 @@ class llauncher(QMainWindow):
                 # Cache-Type Optionen für das neue Verzeichnis aktualisieren
                 if self.exe_combo.count() > 0:
                     selected_exe = self.exe_combo.currentText()
-                    if selected_exe and selected_exe != "llama.cpp nicht gefunden":
+                    if selected_exe and not combo_is_not_found(self.exe_combo):
                         exe_full_path = Path(self.llama_cpp_path) / selected_exe
                         if not exe_full_path.exists():
                             exe_full_path = Path(self.llama_cpp_path) / "build" / selected_exe
@@ -772,7 +772,7 @@ class llauncher(QMainWindow):
                         self.update_cache_type_options(str(exe_full_path))
 
     def browse_model_dir(self):
-        dialog = QFileDialog(self, "Model-Verzeichnis wählen", self.model_directory)
+        dialog = QFileDialog(self, gettext("dlg_select_model_dir"), self.model_directory)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         if dialog.exec():
             selected_paths = dialog.selectedFiles()
@@ -780,14 +780,15 @@ class llauncher(QMainWindow):
                 path = selected_paths[0]
                 self.model_line.setText(path)
                 self.model_directory = path
-                self.debug_text.append(f"ℹ model_directory geändert: {path}")
+                self.debug_text.append(f"ℹ {gettext('msg_model_dir_changed').format(path=path)}")
                 self.update_model_dropdown()
 
     def find_executables(self):
         exe_dir = Path(self.llama_cpp_path)
         if not exe_dir.exists():
             self.exe_combo.clear()
-            self.exe_combo.addItem("llama.cpp nicht gefunden")
+            # Anzeigetext uebersetzt, stabiler Marker in itemData (EXE_NOT_FOUND)
+            self.exe_combo.addItem(gettext("exe_not_found"), EXE_NOT_FOUND)
             self._add_basalt_executable()
             return
 
@@ -860,9 +861,12 @@ class llauncher(QMainWindow):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal
         if not name or name == "":
             return
-        # Guard: Placeholder-Eintrag (llama.cpp-Verzeichnis fehlt) ist keine
-        # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config
-        if name == "llama.cpp nicht gefunden":
+        # Guard: Placeholder-Eintrag (keine Engine gefunden) ist keine
+        # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config.
+        # Der Anzeigetext ist uebersetzt, daher der stable Check ueber den
+        # Marker in itemData (bzw. den Marker direkt bei programmatischem
+        # Aufruf).
+        if name == EXE_NOT_FOUND or combo_is_not_found(self.exe_combo):
             return
         
         import sys
@@ -980,12 +984,12 @@ class llauncher(QMainWindow):
                 combo_v.blockSignals(False)
                         
         except Exception as e:
-            self.debug_text.append(f"Warnung: Konnte cache-type Optionen nicht laden ({e})")
+            self.debug_text.append(gettext("msg_cache_type_load_failed").format(error=e))
         finally:
             self._updating_cache_type = False
     
     def browse_path(self, line_edit: QLineEdit, start_dir: str):
-        dialog = QFileDialog(self, "Pfad wählen", start_dir)
+        dialog = QFileDialog(self, gettext("dlg_select_path"), start_dir)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         if dialog.exec():
             selected_paths = dialog.selectedFiles()
@@ -996,9 +1000,9 @@ class llauncher(QMainWindow):
         """Dateidialog für Benchmark File öffnen"""
         from PyQt6.QtWidgets import QFileDialog
         
-        dialog = QFileDialog(self, "Benchmark Datei wählen", str(Path.home()))
+        dialog = QFileDialog(self, gettext("dlg_select_benchmark_file"), str(Path.home()))
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilters(["Alle Dateien (*)"])
+        dialog.setNameFilters([gettext("filter_all_files")])
         
         if dialog.exec():
             selected_files = dialog.selectedFiles()
@@ -1017,7 +1021,7 @@ class llauncher(QMainWindow):
                     with open(config_path, 'w') as f:
                         json.dump(config, f, indent=2)
                 except Exception as e:
-                    self.debug_text.append(f"⚠️ Konnte Config nicht speichern: {e}")
+                    self.debug_text.append(f"⚠️ {gettext('msg_config_save_failed').format(error=e)}")
                 
                 # Debug-Output mit Dateiinfo
                 try:
@@ -1030,25 +1034,25 @@ class llauncher(QMainWindow):
                     # file command ausführen
                     try:
                         file_result = subprocess.run(['file', '-b', filepath], capture_output=True, text=True, timeout=2)
-                        file_desc = file_result.stdout.strip() if file_result.returncode == 0 else "Unbekannt"
+                        file_desc = file_result.stdout.strip() if file_result.returncode == 0 else gettext("msg_unknown")
                     except:
-                        file_desc = "Nicht verfügbar"
+                        file_desc = gettext("msg_unavailable")
                     
                     # MIME Type
                     try:
                         mime_result = subprocess.run(['file', '-b', '--mime-type', filepath], capture_output=True, text=True, timeout=2)
-                        mime_type = mime_result.stdout.strip() if mime_result.returncode == 0 else "Unbekannt"
+                        mime_type = mime_result.stdout.strip() if mime_result.returncode == 0 else gettext("msg_unknown")
                     except:
-                        mime_type = "Nicht verfügbar"
+                        mime_type = gettext("msg_unavailable")
                     
-                    self.debug_text.append(f"✓ Benchmark File: {filepath}")
+                    self.debug_text.append(gettext("debug_benchmark_file_saved").format(path=filepath))
                     self.debug_text.append(f"  → Size: {size_str}")
                     self.debug_text.append(f"  → file: {file_desc}")
                     self.debug_text.append(f"  → MIME: {mime_type}")
-                    self.debug_text.append(f"  → Saved to config.json[benchmark][benchmark_file_path]")
+                    self.debug_text.append(gettext("debug_benchmark_saved_to_config"))
                     
                 except Exception as e:
-                    self.debug_text.append(f"⚠️ Konnte Dateiinfo nicht lesen: {e}")
+                    self.debug_text.append(f"⚠️ {gettext('msg_file_info_read_failed').format(error=e)}")
     
     def on_clear_benchmark_file(self, line_edit: QLineEdit):
         """Benchmark File Field leeren"""
@@ -1064,9 +1068,9 @@ class llauncher(QMainWindow):
                 with open(config_path, 'w') as f:
                     json.dump(config, f, indent=2)
         except Exception as e:
-            self.debug_text.append(f"⚠️ Konnte Config nicht aktualisieren: {e}")
+            self.debug_text.append(f"⚠️ {gettext('msg_config_update_failed').format(error=e)}")
         
-        self.debug_text.append("ℹ Benchmark File: (none)")
+        self.debug_text.append(f"ℹ {gettext('debug_benchmark_file_none')}")
     
     def _format_file_size(self, size_bytes: int) -> str:
         """Größe in lesbarem Format ausgeben"""
@@ -1967,7 +1971,7 @@ class llauncher(QMainWindow):
             if not stopped or not self.runner.wait(3000):
                 self.status_label.setText(gettext("status_failed"))
                 self._server_ready = False
-                self.debug_text.append("Could not stop llama-server; process remains attached.")
+                self.debug_text.append(gettext("msg_server_stop_failed_attached"))
                 return
             
             # QThread warten bis er fertig ist (max 3 Sekunden für alle Signals)
@@ -2515,11 +2519,11 @@ class llauncher(QMainWindow):
                     config = json.load(f)
                 current_prompt = config.get("benchmark", {}).get("prompt", "")
             except Exception as e:
-                QMessageBox.warning(self, "Error", f"Could not read config: {e}")
+                QMessageBox.warning(self, gettext("msg_error_title"), gettext("msg_config_read_failed").format(error=e))
         
         prompt_edit = QTextEdit()
         prompt_edit.setPlainText(current_prompt)
-        prompt_edit.setPlaceholderText("Enter benchmark prompt here...")
+        prompt_edit.setPlaceholderText(gettext("placeholder_benchmark_prompt"))
         layout.addWidget(prompt_edit)
         
         btn_layout = QHBoxLayout()
@@ -2538,7 +2542,7 @@ class llauncher(QMainWindow):
                     json.dump(config, f, indent=2)
                 dialog.accept()
             except Exception as e:
-                QMessageBox.critical(self, "Error", f"Could not save config: {e}")
+                QMessageBox.critical(self, gettext("msg_error_title"), gettext("msg_config_save_failed").format(error=e))
         
         save_btn.clicked.connect(on_save)
         cancel_btn.clicked.connect(dialog.reject)
@@ -2714,7 +2718,7 @@ class llauncher(QMainWindow):
         elif hasattr(self, 'exe_combo'):
             # Fallback: aktuelles exe_combo für alte Presets ohne selected_exe
             exe_name = self.exe_combo.currentText().strip()
-            if exe_name and exe_name != "llama.cpp nicht gefunden":
+            if exe_name and not combo_is_not_found(self.exe_combo):
                 exe_full_path = str(Path(self.llama_cpp_path) / exe_name)
                 self.update_cache_type_options(exe_full_path)
 
@@ -2804,7 +2808,7 @@ class llauncher(QMainWindow):
 
         if self.runner and self.runner.isRunning():
             if not self.runner.terminate_process() or not self.runner.wait(3000):
-                self.debug_text.append("Could not stop llama-server; close postponed.")
+                self.debug_text.append(gettext("msg_server_stop_failed_close"))
                 self.process_check_timer.start()
                 event.ignore()
                 return

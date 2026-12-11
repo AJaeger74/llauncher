@@ -29,6 +29,7 @@ from i18n import I18nManager
 gettext = I18nManager.get_instance().gettext
 
 from storage import load_presets, save_benchmarks, load_benchmarks, save_presets
+from gguf_utils import combo_is_not_found
 
 
 def _preset_is_basalt(window, selected_model: str = "") -> bool:
@@ -307,7 +308,7 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
         exe_path = selected_exe
     else:
         exe_name = exe_combo.currentText()
-        if exe_name != "llama.cpp nicht gefunden":
+        if not combo_is_not_found(exe_combo):
             exe_path = str(Path(llama_cpp_path) / "build" / "bin" / exe_name)
         else:
             exe_path = ""

@@ -69,7 +69,8 @@ def main():
             # darwin self-heal (llauncher __init__) on every platform: point
             # the launcher at the llama-server found on PATH, like a real
             # user's setup. Without this the exe combo holds the sentinel
-            # "llama.cpp nicht gefunden" and get_current_args() builds a
+            # entry (EXE_NOT_FOUND marker in itemData, displayed via the
+            # translated exe_not_found key) and get_current_args() builds a
             # garbage path from it (build/bin/<sentinel text>).
             window.llama_cpp_path = str(Path(llama_on_path).parent)
             window.find_executables()

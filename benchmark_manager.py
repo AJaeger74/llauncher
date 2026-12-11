@@ -4,6 +4,13 @@
 import time
 from pathlib import Path
 
+try:
+    from i18n import I18nManager
+    _gettext = I18nManager.get_instance().gettext
+except Exception:
+    def _gettext(key):
+        return key
+
 
 class BenchmarkManager:
     """Manages HTTP-based benchmark execution and state."""
@@ -36,7 +43,7 @@ class BenchmarkManager:
         bench_thread = self.bench_thread
         if bench_thread and bench_thread.isRunning():
             from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self.window, "Fehler", "Ein Benchmark läuft bereits.")
+            QMessageBox.warning(self.window, _gettext("msg_bench_running_title"), _gettext("msg_bench_running"))
             return
         
         self.window.debug_text.clear()
@@ -123,19 +130,19 @@ class BenchmarkManager:
         
         bench_thread = self.bench_thread
         if not bench_thread:
-            self.window.debug_text.append("ERROR: No benchmark thread found to cancel!")
+            self.window.debug_text.append(_gettext("msg_bench_cancel_no_thread"))
             return
         
         # Signal cancellation to the thread - call cancel() method directly
-        self.window.debug_text.append(f"Cancelling benchmark... (thread={bench_thread})")
+        self.window.debug_text.append(_gettext("msg_bench_cancelling").format(thread=bench_thread))
         
         if hasattr(bench_thread, '_cancelled') and hasattr(bench_thread, 'cancel'):
             bench_thread._cancelled = True
             # Call cancel() which writes to pipe AND closes socket
             bench_thread.cancel()
-            self.window.debug_text.append("Cancel signal sent!")
+            self.window.debug_text.append(_gettext("msg_bench_cancel_sent"))
         else:
-            self.window.debug_text.append(f"WARNING: Thread missing _cancelled or cancel method (has: {dir(bench_thread)})")
+            self.window.debug_text.append(_gettext("msg_bench_cancel_missing").format(attrs=dir(bench_thread)))
         
         if hasattr(self.window, 'cancel_bench_btn'):
             self.window.cancel_bench_btn.setEnabled(False)
