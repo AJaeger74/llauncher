@@ -850,9 +850,9 @@ def build_llauncher_ui(window):
             with open(file_path, 'w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
                 writer.writerow([
-                    "Datum/Zeit", "Qualität", "Kommandozeile",
-                    "Preload Time (s)", "Preload Tokens", "Preload TPS",
-                    "Gen Time (s)", "Gen Tokens", "Gen TPS"
+                    gettext("bench_table_date"), gettext("bench_table_quality"), gettext("lbl_command_line"),
+                    f"{gettext('bench_table_preload_time')} (s)", gettext("bench_table_preload_tokens"), gettext("bench_table_preload_tps"),
+                    f"{gettext('bench_table_gen_time')} (s)", gettext("bench_table_gen_tokens"), gettext("bench_table_gen_tps")
                 ])
                 for b in benchmarks:
                     writer.writerow([

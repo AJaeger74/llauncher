@@ -461,7 +461,8 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     preset_name = name or preset.get("name", "<unnamed>")
     sys.stderr.write(f"[preset] Loaded: {preset_name}\n")
     if hasattr(window, "debug_text") and window.debug_text:
-        window.debug_text.append(f"Preset loaded: {preset_name}")
+        from i18n import I18nManager
+        window.debug_text.append(I18nManager.get_instance().gettext("msg_preset_loaded").format(name=preset_name))
     
     # Custom Commands aus Preset laden (immer setzen, bei alten Presets leeren)
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:

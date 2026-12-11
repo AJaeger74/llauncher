@@ -47,7 +47,7 @@ class BenchmarkManager:
             return
         
         self.window.debug_text.clear()
-        self.window.status_label.setText("Benchmark (Live) läuft...")
+        self.window.status_label.setText(_gettext("status_benchmark_live"))
         
         # Start GPU monitoring during benchmark (if not already running)
         if not hasattr(self.window, 'gpu_monitor') or not self.window.gpu_monitor.isRunning():

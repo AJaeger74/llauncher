@@ -2,6 +2,13 @@
 
 from PyQt6.QtGui import QColor
 
+try:
+    from i18n import I18nManager
+    gettext = I18nManager.get_instance().gettext
+except Exception:
+    def gettext(key):
+        return key
+
 
 # Status colors (hex codes)
 STATUS_COLORS = {
@@ -28,11 +35,11 @@ def update_status(window, state: str) -> None:
     window.status_label.setStyleSheet(style)
     
     state_labels = {
-        "ready": "Ready to go",
-        "loading": "Loading model...",
-        "running": "Running",
-        "error": "Error",
-        "idle": "Idle",
+        "ready": gettext("status_ready"),
+        "loading": gettext("status_loading_model"),
+        "running": gettext("status_running"),
+        "error": gettext("status_failed"),
+        "idle": gettext("status_idle"),
     }
     window.status_label.setText(state_labels.get(state, state))
 
@@ -50,7 +57,7 @@ def handle_process_error(window, exit_code: int) -> None:
     
     # Log error to debug output if available
     if hasattr(window, "debug_text"):
-        window.debug_text.append(f"Process exited with code {exit_code}")
+        window.debug_text.append(gettext("msg_process_exit").format(code=exit_code))
 
 
 def reset_progress_bar(window) -> None:

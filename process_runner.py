@@ -12,6 +12,13 @@ import shlex
 import psutil
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
 
+try:
+    from i18n import I18nManager
+    gettext = I18nManager.get_instance().gettext
+except Exception:
+    def gettext(key):
+        return key
+
 
 # Poll interval (seconds) while tailing the server log for the debug console
 LOG_TAIL_POLL_S = 0.25
@@ -329,14 +336,14 @@ def check_running_processes():
     """Prueft ob ein llama-server Prozess laeuft und zeigt Details an."""
     pids = find_llama_processes()
     if not pids:
-        return "Kein llama-server Prozess gefunden."
+        return gettext("msg_no_llama_process")
     result = []
     for pid in pids:
         try:
             args = psutil.Process(pid).cmdline()
             result.append(f"PID {pid}: {shlex.join(args)}")
         except psutil.Error:
-            result.append(f"PID {pid}: Zugriff verweigert")
+            result.append(f"PID {pid}: {gettext('msg_permission_denied')}")
     return '\n'.join(result)
 
 
@@ -423,25 +430,22 @@ def show_external_args_dialog(external_args, model_path, parent_window):
     from PyQt6.QtGui import QFont
     from PyQt6.QtCore import Qt
 
-    # i18n Schluessel holen
-    def t(key):
-        from storage import load_config
-        config = load_config()
-        locale = config.get('locale', 'de')
-        try:
-            with open(f'locales/{locale}.json', 'r') as f:
-                import json
-                translations = json.load(f)
-                return translations.get(key, key)
-        except:
+    # i18n via I18nManager. (Der fruehere lokale t()-Helper las den
+    # Config-Key 'locale' — der reale Key heisst 'language' — und fiel
+    # damit immer auf die deutsche Datei zurueck.)
+    try:
+        from i18n import I18nManager
+        _gettext = I18nManager.get_instance().gettext
+    except Exception:
+        def _gettext(key):
             return key
 
     dialog = QDialog(parent_window)
-    dialog.setWindowTitle(t('dialog_external_args_title') or "Externe Parameter")
+    dialog.setWindowTitle(_gettext('dialog_external_args_title'))
     layout = QVBoxLayout(dialog)
-
+    
     # Title label
-    title_label = QLabel(t('msg_external_args') or "Externe Parameter (nicht in APP verwaltet):")
+    title_label = QLabel(_gettext('msg_external_args'))
     title_label.setStyleSheet("font-weight: bold; font-size: 12pt;")
     layout.addWidget(title_label)
 
@@ -465,7 +469,7 @@ def show_external_args_dialog(external_args, model_path, parent_window):
             text.append(f"  {key} = {value}")
     layout.addWidget(text)
 
-    close_btn = QPushButton(t('btn_close') or "Schliessen")
+    close_btn = QPushButton(_gettext('btn_close'))
     close_btn.clicked.connect(dialog.accept)
     layout.addWidget(close_btn)
 

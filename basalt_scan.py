@@ -39,6 +39,13 @@ import struct
 from pathlib import Path
 from typing import Callable, Optional
 
+try:
+    from i18n import I18nManager
+    gettext = I18nManager.get_instance().gettext
+except Exception:
+    def gettext(key):
+        return key
+
 MAGIC = b"BASALTMF"
 HEADER_FMT = struct.Struct("<8sIIQ40s")     # 64 Byte
 ENTRY_FMT = struct.Struct("<64sQQ32s16s")   # 128 Byte
@@ -310,9 +317,9 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
             if isinstance(parsed, dict):
                 meta = parsed
             else:
-                anomalies.append("meta-Section enthaelt kein JSON-Objekt")
+                anomalies.append(gettext("scan_basalt_meta_not_json"))
         except (OSError, ValueError, UnicodeDecodeError):
-            anomalies.append("meta-Section nicht lesbar oder ungültiges JSON")
+            anomalies.append(gettext("scan_basalt_meta_unreadable"))
     facts["model_name"] = meta.get("name") or ""
     _lic = meta.get("license")
     if isinstance(_lic, dict):
@@ -365,7 +372,7 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
         res.template_sha256 = report.sha256
         res.template_findings = list(report.findings)
         if report.parse_error:
-            anomalies.append(f"Chat-Template-Parse-Fehler: {report.parse_error}")
+            anomalies.append(gettext("scan_basalt_template_parse_error").format(error=report.parse_error))
         facts["template_source"] = source
         facts["template_chars"] = report.char_length
     else:

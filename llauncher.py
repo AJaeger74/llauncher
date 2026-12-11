@@ -216,7 +216,7 @@ class llauncher(QMainWindow):
  
         build_llauncher_ui(self)
         if sys.platform == "darwin":
-            self.stats_label.setText("Apple Metal · GPU-Messwerte nicht verfügbar")
+            self.stats_label.setText(gettext("macos_no_gpu_telemetry"))
         setup_timers_and_load(self)
         
         # CLI-Preset anwenden (wenn angegeben)
@@ -249,7 +249,7 @@ class llauncher(QMainWindow):
                     command = self._build_ui_command()
                     self.debug_text.append(command)
                 except Exception as e:
-                    self.debug_text.append(f"Fehler: {e}")
+                    self.debug_text.append(gettext("msg_generic_error").format(error=e))
         super().keyPressEvent(event)
     
     def _build_ui_command(self) -> str:
@@ -550,7 +550,7 @@ class llauncher(QMainWindow):
             output = check_running_processes()
             self.debug_text.append(output)
         except Exception as e:
-            self.debug_text.append(f"Fehler beim Prozess-Check: {e}")
+            self.debug_text.append(gettext("msg_process_check_failed").format(error=e))
 
     def _load_running_process_args_silent(self):
         """Lädt Parameter ohne Dialog – für automatischen Start-Lauf."""
@@ -1046,9 +1046,9 @@ class llauncher(QMainWindow):
                         mime_type = gettext("msg_unavailable")
                     
                     self.debug_text.append(gettext("debug_benchmark_file_saved").format(path=filepath))
-                    self.debug_text.append(f"  → Size: {size_str}")
-                    self.debug_text.append(f"  → file: {file_desc}")
-                    self.debug_text.append(f"  → MIME: {mime_type}")
+                    self.debug_text.append(gettext("debug_arrow_size").format(size=size_str))
+                    self.debug_text.append(gettext("debug_arrow_file").format(desc=file_desc))
+                    self.debug_text.append(gettext("debug_arrow_mime").format(mime=mime_type))
                     self.debug_text.append(gettext("debug_benchmark_saved_to_config"))
                     
                 except Exception as e:
@@ -1338,10 +1338,10 @@ class llauncher(QMainWindow):
 
         # Debug output header
         self.debug_text.append("")
-        self.debug_text.append(f"  ┃ VBR Degradation Analysis ({n_tokens:,} tokens)")
-        self.debug_text.append(f"  ┃ kv_bpv (entry): {kv_bpv:.1f} bpv (F16)")
+        self.debug_text.append("  ┃ " + gettext("debug_vbr_analysis_header").format(tokens=n_tokens))
+        self.debug_text.append("  ┃ " + gettext("debug_vbr_kv_bpv").format(kv_bpv=kv_bpv))
         if gpu_used_mb is not None:
-            self.debug_text.append(f"  ┃ GPU used: {gpu_used_mb/1024:.1f} GB / {gpu_total_mb/1024:.1f} GB")
+            self.debug_text.append("  ┃ " + gettext("debug_vbr_gpu_used").format(used=gpu_used_mb/1024, total=gpu_total_mb/1024))
 
         v_bytes_per_value = 0.0
         layers_degraded = 0
@@ -1356,8 +1356,8 @@ class llauncher(QMainWindow):
             bv_degraded = vbr["bv_degraded"]
             closest_tier = vbr["closest_tier"]
 
-            self.debug_text.append(f"  ┃ F16 layers: {layers_f16:.0f}/{block_count}")
-            self.debug_text.append(f"  ┃ Degraded:   {layers_degraded:.0f}/{block_count}")
+            self.debug_text.append("  ┃ " + gettext("debug_vbr_f16_layers").format(layers=layers_f16, count=block_count))
+            self.debug_text.append("  ┃ " + gettext("debug_vbr_degraded").format(degraded=layers_degraded, count=block_count))
 
             if bv_avg > 0:
                 # Use 1.02 for MoE (more compact tensor packing), 1.05 for others
@@ -1367,12 +1367,12 @@ class llauncher(QMainWindow):
                 cache_actual_gb = cache_mb / 1024
                 degradation_pct = (1 - cache_actual_gb / cache_f16_gb) * 100 if cache_f16_gb > 0 else 0
 
-                self.debug_text.append(f"  ┃ Cache actual: {cache_actual_gb:.1f} GB (F16 would be: {cache_f16_gb:.1f} GB)")
+                self.debug_text.append("  ┃ " + gettext("debug_vbr_cache_actual").format(actual=cache_actual_gb, f16=cache_f16_gb))
                 self.debug_text.append(f"  ┃ Degradation: {degradation_pct:.0%}")
-                self.debug_text.append(f"  ┃ Avg B/v: {bv_avg:.4f}")
+                self.debug_text.append("  ┃ " + gettext("debug_vbr_avg_bv").format(bv=bv_avg))
 
                 if bv_degraded > 0 and closest_tier:
-                    self.debug_text.append(f"  ┃ Degraded B/v: {bv_degraded:.4f} ≈ {closest_tier}")
+                    self.debug_text.append("  ┃ " + gettext("debug_vbr_degraded_bv").format(bv=bv_degraded, tier=closest_tier))
                     v_bytes_per_value = bv_degraded
                 else:
                     v_bytes_per_value = bv_avg
@@ -1405,21 +1405,21 @@ class llauncher(QMainWindow):
 
                     self.debug_text.append(f"  ┃ VBR Simulation:")
                     self.debug_text.append(f"  ┃   Budget: {kv_budget/1024**3:.2f} GB, Cache: {kv_sim/1024**3:.2f} GB")
-                    self.debug_text.append(f"  ┃   Tiers: {tier_summary}")
+                    self.debug_text.append("  ┃ " + gettext("debug_vbr_simulation_tiers").format(tiers=tier_summary))
 
                 except ImportError:
                     pass
                 except Exception as e:
-                    self.debug_text.append(f"  ┃ VBR Simulation error: {e}")
+                    self.debug_text.append("  ┃ " + gettext("debug_vbr_simulation_error").format(error=e))
 
             else:
-                self.debug_text.append(f"  ┃ No cache data available")
+                self.debug_text.append("  ┃ " + gettext("debug_vbr_no_cache_data"))
         else:
             # Fallback: use kv_bpv isolation
             k_bpv_map = {"f16": 16.0, "q8_0": 8.5, "q4_0": 6.625, "q5_0": 7.125, "q5_1": 7.625}
             k_bpv = k_bpv_map.get(k_type, 16.0)
-            self.debug_text.append(f"  ┃ F16 layers: {block_count}/{block_count}")
-            self.debug_text.append(f"  ┃ Degraded:   0/{block_count}")
+            self.debug_text.append("  ┃ " + gettext("debug_vbr_f16_layers").format(layers=block_count, count=block_count))
+            self.debug_text.append("  ┃ " + gettext("debug_vbr_degraded").format(degraded=0, count=block_count))
             v_bpv = (kv_bpv * 2) - k_bpv
             v_bytes_per_value = v_bpv / 8.0
             self.debug_text.append(f"  ┃ Fallback: V={v_bpv:.2f} bpv ({v_bytes_per_value:.4f} B/v)")
@@ -1708,7 +1708,7 @@ class llauncher(QMainWindow):
                 server_log_metrics['total_time_ms'] = float(match.group(1))
                 server_log_metrics['total_tokens'] = int(match.group(2))
         except Exception as e:
-            self.debug_text.append(f"Warning: Failed to parse server logs: {e}\n")
+            self.debug_text.append(gettext("msg_server_log_parse_failed").format(error=e) + "\n")
         
         # Basalt-Fallback: Die HTTP-Antwort brachte keine Timings (z. B.
         # übernommener Server im Standard-Modus). Die Engine-Zeile
@@ -1788,12 +1788,12 @@ class llauncher(QMainWindow):
                 pe_per_token_ms = 0
                 pe_tps = 0
             if pe_cached and pe_read < pe_tokens:
-                details_lines.append(
-                    f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens "
-                    f"({pe_read} read, {pe_cached} cached) "
-                    f"({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS on new tokens)")
+                details_lines.append(gettext("debug_bench_prompt_eval_cached").format(
+                    time=pe_t/1000, tokens=pe_tokens, read=pe_read, cached=pe_cached,
+                    ms=pe_per_token_ms, tps=pe_tps))
             else:
-                details_lines.append(f"✓ Prompt eval time:   {pe_t/1000:.3f}s / {pe_tokens} tokens ({pe_per_token_ms:.2f} ms/token, {pe_tps:.2f} TPS)")
+                details_lines.append(gettext("debug_bench_prompt_eval").format(
+                    time=pe_t/1000, tokens=pe_tokens, ms=pe_per_token_ms, tps=pe_tps))
         
         # Generation time
         if display_metrics.get('eval_time'):
@@ -1807,7 +1807,8 @@ class llauncher(QMainWindow):
             else:
                 gen_per_token_ms = (gen_t / gen_tokens if gen_tokens > 0 else 0) * 1000
                 gen_tps = (gen_tokens / gen_t if gen_t > 0 else 0)
-            details_lines.append(f"✓ Generation time:    {gen_t/1000:.3f}s / {gen_tokens} tokens ({gen_per_token_ms:.2f} ms/token, {gen_tps:.2f} TPS)")
+            details_lines.append(gettext("debug_bench_gen").format(
+                time=gen_t/1000, tokens=gen_tokens, ms=gen_per_token_ms, tps=gen_tps))
         
         # Total - prefer JSON total_time, fallback to server log
         display_total_tokens = display_metrics.get('total_tokens') or (server_log_metrics.get('total_tokens') or token_count)
@@ -1820,11 +1821,15 @@ class llauncher(QMainWindow):
             else:
                 total_per_token_ms = (total_t * 1000) / display_total_tokens if display_total_tokens > 0 else 0
                 total_tps = display_total_tokens / total_t if total_t > 0 else 0
-            source = "json" if json_metrics.get('total_time', 0) > 0 else "server log" if server_log_metrics.get('total_time_ms') else "measured"
-            details_lines.append(f"✓ Total time:         {total_t:.3f}s / {display_total_tokens} tokens ({total_per_token_ms:.2f} ms/token, {total_tps:.2f} TPS) [{source}]\n")
+            source = "json" if json_metrics.get('total_time', 0) > 0 else (
+                gettext("debug_bench_source_server_log") if server_log_metrics.get('total_time_ms')
+                else gettext("debug_bench_source_measured"))
+            details_lines.append(gettext("debug_bench_total").format(
+                time=total_t, tokens=display_total_tokens, ms=total_per_token_ms,
+                tps=total_tps, source=source) + "\n")
         
         # Join lines before using in debug output
-        details = "\n".join(details_lines) if details_lines else "No metrics available"
+        details = "\n".join(details_lines) if details_lines else gettext("msg_no_metrics")
         
         # Debug output for troubleshooting
         self.debug_text.append(f"\n[DEBUG DIALOG DETAILS]\n{details}\n\n[DEBUG JSON METRICS]\n{json_metrics}")
@@ -1960,7 +1965,7 @@ class llauncher(QMainWindow):
             # Reset progress bar to 0% after stopping external process (SIGINT×2 → SIGTERM → SIGKILL)
             if hasattr(self, 'bench_progress_bar'):
                 self.bench_progress_bar.setValue(0)
-                self.bench_progress_bar.setToolTip("Stopped")
+                self.bench_progress_bar.setToolTip(gettext("status_stopped"))
         elif self.runner and self.runner.isRunning():
             # Eigener Prozess stoppen - Button auf "Stoppe..." setzen, Status auch
             self.start_stop_btn.setText(gettext("btn_stop"))
@@ -1991,7 +1996,7 @@ class llauncher(QMainWindow):
             # Reset progress bar to 0% after stopping internal process
             if hasattr(self, 'bench_progress_bar'):
                 self.bench_progress_bar.setValue(0)
-                self.bench_progress_bar.setToolTip("Stopped")
+                self.bench_progress_bar.setToolTip(gettext("status_stopped"))
         else:
             # Starten - Status zuerst auf "Lade Modell..." setzen
             self.start_stop_btn.setText(gettext("btn_stop"))
@@ -2184,7 +2189,7 @@ class llauncher(QMainWindow):
                         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.restart_requested:
                             # Prozess neu starten (manual=False → Launch-Commands
                             # werden NICHT erneut ausgeführt, nur der GUI-Start-Button)
-                            self.debug_text.append(f"\u26a1 Restarting process after crash...")
+                            self.debug_text.append(gettext("msg_crash_restart"))
                             self.toggle_process(manual=False)
             
             # Output überwachen für "all slots are idle" Signal
@@ -2503,7 +2508,7 @@ class llauncher(QMainWindow):
         from PyQt6.QtCore import Qt
         
         dialog = QDialog(self)
-        dialog.setWindowTitle("Edit Benchmark Prompt")
+        dialog.setWindowTitle(gettext("dlg_edit_prompt_title"))
         dialog.setMinimumSize(700, 500)
         
         layout = QVBoxLayout(dialog)
@@ -2753,7 +2758,7 @@ class llauncher(QMainWindow):
                     # Cache-Type Optionen direkt aktualisieren (Signal vielleicht nicht ausgelöst)
                     exe_full_path = str(Path(self.llama_cpp_path) / exe_filename)
                     self.debug_text.append(f"=== Config-Load: Binary {exe_filename!r} ===")
-                    self.debug_text.append(f"Pfad: {exe_full_path}")
+                    self.debug_text.append(f"{gettext('debug_path')} {exe_full_path}")
                     self.update_cache_type_options(exe_full_path)
 
             if selected_model:

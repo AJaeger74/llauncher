@@ -296,7 +296,7 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
         lines = []
         if preset_model and not Path(preset_model).exists():
             lines.append(f"  ✘ {gettext('msg_preset_model_missing').format(name=preset_name, path=preset_model)}\n")
-        lines.append(f"=== Preset: {preset_name} ===\n\nEngine: basalt serve\n\nKommandozeile:\n{cmd_line}\n")
+        lines.append(f"=== Preset: {preset_name} ===\n\nEngine: basalt serve\n\n{gettext('debug_command_line')}\n{cmd_line}\n")
         debug_text.setPlainText("".join(lines))
         return
     
@@ -432,7 +432,7 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
         lines.append(f"  ✘ {model_missing_msg}\n")
     if mmproj_missing_msg:
         lines.append(f"  ✘ {mmproj_missing_msg}\n")
-    lines.append(f"=== Preset: {preset_name} ===\n\nKommandozeile:\n{cmd_line}\n")
+    lines.append(f"=== Preset: {preset_name} ===\n\n{gettext('debug_command_line')}\n{cmd_line}\n")
     debug_text.setPlainText("".join(lines))
 
 
