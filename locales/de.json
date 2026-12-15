@@ -258,6 +258,7 @@
   "debug_bench_source_measured": "gemessen",
   "msg_no_metrics": "Keine Metriken verfügbar",
   "msg_crash_restart": "⚡ Prozess nach Crash wird neu gestartet...",
+  "msg_auto_restart_rule": "⚙ Auto-Restart: Server-Output-Muster erkannt — der Server wird angehalten und neu gestartet...",
   "dlg_edit_prompt_title": "Benchmark-Prompt bearbeiten",
   "debug_path": "Pfad:",
   "msg_process_exit": "Prozess beendet mit Code {code}",

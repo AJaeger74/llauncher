@@ -258,6 +258,7 @@
   "debug_bench_source_measured": "measured",
   "msg_no_metrics": "No metrics available",
   "msg_crash_restart": "⚡ Restarting process after crash...",
+  "msg_auto_restart_rule": "⚙ Auto-restart: server output pattern matched — stopping and restarting the server...",
   "dlg_edit_prompt_title": "Edit Benchmark Prompt",
   "debug_path": "Path:",
   "msg_process_exit": "Process exited with code {code}",

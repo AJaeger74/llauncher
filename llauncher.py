@@ -46,6 +46,7 @@ from model_inspector import on_model_selected
 from process_signals import start_gpu_monitor, get_free_gpu_memory
 from status_manager import update_status, handle_process_error, reset_progress_bar
 from ui_helpers import append_text_to_widget, _append_text_inline, _format_file_size
+from output_rules import match_output_rule
 
 
 
@@ -2007,6 +2008,10 @@ class llauncher(QMainWindow):
             # aktivieren, wenn das Load-Signal im Output erscheint.
             self._server_ready = False
 
+            # Auto-Restart-Guard zurücksetzen: jeder (Re)start armt die
+            # Output-Regeln (output_rules.py) wieder ein.
+            self._auto_restarting = False
+
             # Launch Commands aus config.json laden (Quelle der Wahrheit)
             try:
                 cfg = load_config()
@@ -2288,6 +2293,10 @@ class llauncher(QMainWindow):
 
                 if not _line_already_logged:
                     self.debug_text.append(line)
+
+                # Regelbasierte Output-Aktionen (output_rules.py): bei
+                # Treffer z.B. Auto-Restart bei Image-Encoder-OutOfMemory.
+                self._check_output_rules(line)
             
             # Pre-flight: --slot-save-path Verzeichnis prüfen und erstellen
             slot_path = None
@@ -2378,6 +2387,58 @@ class llauncher(QMainWindow):
         debug = getattr(self, 'debug_text', None)
         if debug is not None:
             debug.append(line)
+        # Regelbasierte Output-Aktionen auch für adoptierte Server
+        # (gleiche Regeln wie beim eigenen Prozess, output_rules.py).
+        self._check_output_rules(line)
+
+    def _check_output_rules(self, line: str):
+        """Prüft eine Output-Zeile gegen die Regeln aus output_rules.py
+        und löst bei Treffer die zugeordnete Aktion aus.
+
+        Läuft im GUI-Thread (beide Output-Slots — on_output des eigenen
+        ProcessRunner und der ServerLogTailer adoptierter Server — sind
+        GUI-Thread-Empfänger), поэтому UI-Zugriffe sind hier sicher.
+        """
+        action = match_output_rule(line)
+        if action == "restart":
+            self._schedule_auto_restart(line)
+
+    def _schedule_auto_restart(self, line: str):
+        """Auto-Restart (Stop + Start) nach einem Output-Regel-Treffer.
+
+        Kleiner Verzug, damit die laufende Log-Flut zuerst im Debug-Text
+        landet. Die Guard-Flag verhindert Mehrfach-Restarts, solange ein
+        Neustart läuft; zurückgesetzt wird sie beim nächsten Start in
+        toggle_process (plus Sicherheits-Timer in _perform_auto_restart).
+        """
+        if getattr(self, '_auto_restarting', False):
+            return
+        self._auto_restarting = True
+        self._auto_restart_reason = line
+        QTimer.singleShot(100, self._perform_auto_restart)
+
+    def _perform_auto_restart(self):
+        """Führt den durch eine Output-Regel ausgelösten Neustart aus:
+        laufenden Server stoppen, dann neu starten (toggle_process
+        übernimmt beide Fälle — eigener Prozess und adoptierter
+        externer Server)."""
+        reason = getattr(self, '_auto_restart_reason', '')
+        debug = getattr(self, 'debug_text', None)
+        if debug is not None:
+            debug.append(gettext("msg_auto_restart_rule"))
+            if reason:
+                debug.append(f"  Trigger: {reason}")
+        runner = getattr(self, 'runner', None)
+        running = (runner is not None and runner.isRunning()) \
+            or bool(getattr(self, 'external_runner_pid', None))
+        try:
+            if running:
+                self.toggle_process(manual=True)   # stoppt den laufenden Server
+            self.toggle_process(manual=True)       # startet ihn neu
+        finally:
+            # Sicherheitsnetz: Guard zurücksetzen, falls der Neustart
+            # hängt — sonst würden spätere Treffer blockiert.
+            QTimer.singleShot(600000, lambda: setattr(self, '_auto_restarting', False))
 
     def _manage_server_log_tailer(self):
         """Show ~/.llauncher/server.log in the debug output for an adopted server.
