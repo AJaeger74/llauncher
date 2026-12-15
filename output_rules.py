@@ -16,6 +16,10 @@ OUTPUT_RULES = [
     # Image-Encoder-Warm-up scheitert an zu wenig VRAM: Der Server läuft
     # weiter, aber der Vision-Pfad ist in diesem Zustand unzuverlässig —
     # Stop + Neustart stellt einen sauberen Zustand wieder her.
+    # Hinweis: Diese Meldung wurde bei der Basalt-Engine beobachtet
+    # ("[server] error: the image encoder warm-up: out of device memory").
+    # Die Regel ist bewusst engine-neutral formuliert, damit sie auch
+    # bei llama.cpp-Servern mit ähnlicher Wortlaut-Abweichung greift.
     (re.compile(r"image encoder warm-up.*out\s+of\s+device\s+memory",
                 re.IGNORECASE),
      "restart"),

@@ -129,8 +129,9 @@ Full command line (1:1 as executed) and live output during runtime
 Every server log line (own process and adopted servers alike) is checked
 against a small rule list in `output_rules.py`; a match triggers the
 mapped action. Current rule: an image-encoder warm-up out-of-device-memory
-error automatically stops and restarts the server. Add new rules there —
-pattern (regex, case-insensitive) plus action name.
+error — observed on the Basalt engine — automatically stops and restarts
+the server. Add new rules there: pattern (regex, case-insensitive) plus
+action name.
 
 ◆ **GPU Monitoring (nvidia-smi)**
 Live data in status area:
