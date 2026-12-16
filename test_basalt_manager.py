@@ -23,9 +23,12 @@ from basalt_manager import (
     DEFAULT_BASALT_REPO,
     BasaltManagerDialog,
     detect_basalt_state,
+    detect_basalt_version,
     get_basalt_model_directory,
     load_basalt_config,
     ensure_basalt_config,
+    migrate_build_command,
+    parse_basalt_version,
     save_basalt_config,
 )
 from hf_download_dialog import HfDownloadDialog
@@ -122,6 +125,106 @@ class BasaltJsonTests(unittest.TestCase):
         self.assertIn('cmake --build', DEFAULT_BASALT_BUILD)
 
 
+class BuildCommandMigrationTests(unittest.TestCase):
+    """Automatische basalt.json-Migration bei Basalt >= 0.8.0."""
+
+    OLD_BUILD = ('cmake -S . -B build -DCMAKE_BUILD_TYPE=Release '
+                 '-DBASALT_MODELS=all && cmake --build build -j$(nproc) '
+                 '&& python3 -m venv .venv '
+                 '&& .venv/bin/pip install -r requirements.txt')
+
+    def setUp(self):
+        self.home = _tmpdir(prefix='llauncher-migrate-home-')
+        self._home_patch = patch.object(Path, 'home', return_value=self.home)
+        self._home_patch.start()
+        self.addCleanup(self._home_patch.stop)
+        basalt_manager._VERSION_CACHE.clear()
+        self.addCleanup(basalt_manager._VERSION_CACHE.clear)
+
+    def _fake_install(self, version_line):
+        """Fake-Basalt-Installation mit lauffähigem --version-Binary."""
+        root = _tmpdir(prefix='llauncher-migrate-root-')
+        (root / 'bin').mkdir(parents=True)
+        exe = root / 'bin' / 'basalt'
+        exe.write_text(f'#!/bin/sh\necho "basalt {version_line}"\n')
+        exe.chmod(0o755)
+        return root
+
+    def _write_basalt_json(self, build):
+        cfg_dir = self.home / '.llauncher'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'basalt.json').write_text(json.dumps(
+            {'repo': DEFAULT_BASALT_REPO, 'build': build}))
+
+    def test_parse_basalt_version(self):
+        self.assertEqual(parse_basalt_version('basalt 0.8.0'), (0, 8, 0))
+        self.assertEqual(parse_basalt_version('0.10.2-rc1'), (0, 10, 2))
+        self.assertIsNone(parse_basalt_version(''))
+        self.assertIsNone(parse_basalt_version('keine Version hier'))
+
+    def test_detect_version_runs_binary(self):
+        root = self._fake_install('0.8.0')
+        self.assertEqual(detect_basalt_version(root), (0, 8, 0))
+        # Zweiter Aufruf kommt aus dem Cache (gleicher Wert).
+        self.assertEqual(detect_basalt_version(root), (0, 8, 0))
+
+    def test_detect_version_missing_binary(self):
+        root = _tmpdir(prefix='llauncher-migrate-nobin-')
+        self.assertIsNone(detect_basalt_version(root))
+
+    def test_modern_version_migrates_old_build(self):
+        root = self._fake_install('0.8.0')
+        self._write_basalt_json(self.OLD_BUILD)
+        result = migrate_build_command(root)
+        self.assertEqual(result, ((0, 8, 0), DEFAULT_BASALT_BUILD))
+        cfg = json.loads(
+            (self.home / '.llauncher' / 'basalt.json').read_text())
+        self.assertEqual(cfg['build'], DEFAULT_BASALT_BUILD)
+        self.assertNotIn('requirements.txt', cfg['build'])
+        # repo darf erhalten bleiben
+        self.assertEqual(cfg['repo'], DEFAULT_BASALT_REPO)
+
+    def test_newer_version_also_migrates(self):
+        root = self._fake_install('0.9.3')
+        self._write_basalt_json(self.OLD_BUILD)
+        result = migrate_build_command(root)
+        self.assertEqual(result[0], (0, 9, 3))
+        cfg = json.loads(
+            (self.home / '.llauncher' / 'basalt.json').read_text())
+        self.assertEqual(cfg['build'], DEFAULT_BASALT_BUILD)
+
+    def test_old_version_keeps_build_command(self):
+        root = self._fake_install('0.7.0')
+        self._write_basalt_json(self.OLD_BUILD)
+        self.assertIsNone(migrate_build_command(root))
+        cfg = json.loads(
+            (self.home / '.llauncher' / 'basalt.json').read_text())
+        self.assertIn('requirements.txt', cfg['build'])
+
+    def test_custom_build_without_requirements_untouched(self):
+        root = self._fake_install('0.8.0')
+        self._write_basalt_json('cmake --workflow --preset release')
+        self.assertIsNone(migrate_build_command(root))
+        cfg = json.loads(
+            (self.home / '.llauncher' / 'basalt.json').read_text())
+        self.assertEqual(cfg['build'], 'cmake --workflow --preset release')
+
+    def test_no_binary_no_migration(self):
+        root = _tmpdir(prefix='llauncher-migrate-empty-')
+        self._write_basalt_json(self.OLD_BUILD)
+        self.assertIsNone(migrate_build_command(root))
+        cfg = json.loads(
+            (self.home / '.llauncher' / 'basalt.json').read_text())
+        self.assertIn('requirements.txt', cfg['build'])
+
+    def test_migration_is_idempotent(self):
+        root = self._fake_install('0.8.0')
+        self._write_basalt_json(self.OLD_BUILD)
+        migrate_build_command(root)
+        # Nach der Migration: kein requirements.txt mehr -> nichts zu tun.
+        self.assertIsNone(migrate_build_command(root))
+
+
 class DialogSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -187,6 +290,28 @@ class DialogSmokeTests(unittest.TestCase):
     def test_elapsed_format(self):
         self.assertEqual(self.dlg._format_elapsed(3661), '01:01:01')
         self.assertEqual(self.dlg._format_elapsed(59), '00:00:59')
+
+    def test_update_state_migrates_old_build_command(self):
+        # Zielverzeichnis auf eine 0.8.0-Installation setzen ->
+        # _update_state migriert den alten Build-Befehl in basalt.json
+        # und aktualisiert die Dialog-Vorschau (_config).
+        basalt_manager._VERSION_CACHE.clear()
+        root = _tmpdir(prefix='llauncher-migrate-dlg-')
+        (root / 'bin').mkdir(parents=True)
+        exe = root / 'bin' / 'basalt'
+        exe.write_text('#!/bin/sh\necho "basalt 0.8.0"\n')
+        exe.chmod(0o755)
+        cfg_dir = self.home / '.llauncher'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'basalt.json').write_text(json.dumps({
+            'repo': DEFAULT_BASALT_REPO,
+            'build': 'cmake -S . -B build && cmake --build build '
+                     '&& pip install -r requirements.txt'}))
+        self.dlg.dir_path_edit.setText(str(root))
+        self.app.processEvents()
+        cfg = load_basalt_config()
+        self.assertEqual(cfg['build'], DEFAULT_BASALT_BUILD)
+        self.assertEqual(self.dlg._config['build'], DEFAULT_BASALT_BUILD)
 
 
 class _HomePatchMixin:

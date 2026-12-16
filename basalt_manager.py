@@ -25,6 +25,8 @@ von selbst fertig sind.
 
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -50,8 +52,9 @@ DEFAULT_BASALT_REPO = "https://github.com/jesdga95/basalt"
 DEFAULT_BASALT_BUILD = (
     "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all"
     " && cmake --build build -j$(nproc)"
-    " && python3 -m venv .venv"
-    " && .venv/bin/pip install -r requirements.txt"
+    # Der python_env-Target eines jeden Basalt-Builds legt .venv an
+    # (uv sync --locked --inexact; uv wird bei Bedarf von CMake geholt) —
+    # requirements.txt gibt es im aktuellen Basalt nicht mehr.
 )
 
 # Keep-alive: QThreads, die beim Schließen/Ersetzen noch laufen, dürfen nicht
@@ -139,6 +142,89 @@ def save_basalt_config(**updates) -> None:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
     except OSError as e:
         sys.stderr.write(f"[BASALT] konnte basalt.json nicht schreiben: {e}\n")
+
+
+# ---------------------------------------------------------------------------
+# Basalt >= 0.8.0: automatische Migration des Build-Befehls
+# ---------------------------------------------------------------------------
+
+# Seit Basalt 0.8.0 gibt es keine requirements.txt mehr: Dependencies
+# stehen in pyproject.toml/uv.lock, .venv erzeugt der python_env-Target
+# des Builds (uv sync --locked --inexact; uv wird bei Bedarf von CMake
+# selbst geholt).
+MODERN_BASALT_VERSION = (0, 8, 0)
+
+# Cache: root -> erkannte Version. Gecacht werden nur erfolgreiche
+# Erkennungen, damit _update_state bei jedem Tastendruck im Pfad-Feld
+# nicht erneut '<basalt> --version' startet.
+_VERSION_CACHE: dict = {}
+
+
+def parse_basalt_version(text):
+    """Erste x.y.z-Version aus einem --version-Output holen.
+
+    Returns:
+        Tuple wie (0, 8, 0) oder None, wenn keine Version auffindbar ist.
+    """
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def detect_basalt_version(basalt_root):
+    """Version einer Basalt-Installation via '<root>/bin/basalt --version'.
+
+    Das Binary wird im Installations-Root gesucht (bin/basalt oder
+    basalt direkt). Ohne Binary, bei Fehler oder Timeout: None.
+    """
+    root = Path(basalt_root)
+    cache_key = str(root)
+    if cache_key in _VERSION_CACHE:
+        return _VERSION_CACHE[cache_key]
+    exe = None
+    for candidate in (root / "bin" / "basalt", root / "basalt"):
+        if candidate.is_file():
+            exe = candidate
+            break
+    if exe is None:
+        return None
+    try:
+        proc = subprocess.run([str(exe), "--version"],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    version = parse_basalt_version(f"{proc.stdout}\n{proc.stderr}")
+    if version is not None:
+        _VERSION_CACHE[cache_key] = version
+    return version
+
+
+def migrate_build_command(basalt_root):
+    """basalt.json-Migration: alter requirements.txt-Befehl -> neuer Default.
+
+    Enthält der gespeicherte Build-Befehl noch requirements.txt (alter
+    Default von vor 0.8.0) und liegt eine Basalt-Installation ab 0.8.0
+    vor, wird der Befehl durch DEFAULT_BASALT_BUILD ersetzt und in
+    basalt.json persistiert. Editierte, andere Befehle bleiben
+    unangetastet.
+
+    Args:
+        basalt_root: Installations-Root (enthält bin/basalt).
+
+    Returns:
+        (version, DEFAULT_BASALT_BUILD) wenn migriert wurde, sonst None.
+    """
+    if not basalt_root:
+        return None
+    build = load_basalt_config().get("build", "")
+    if "requirements.txt" not in build:
+        return None  # schon modern oder ein eigener, editierter Befehl
+    version = detect_basalt_version(basalt_root)
+    if version is None or version < MODERN_BASALT_VERSION:
+        return None
+    save_basalt_config(build=DEFAULT_BASALT_BUILD)
+    return version, DEFAULT_BASALT_BUILD
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +481,18 @@ class BasaltManagerDialog(QDialog):
             return
 
         self.state = detect_basalt_state(self.target_dir)
+
+        # Basalt >= 0.8.0: alten requirements.txt-Build-Befehl in
+        # basalt.json automatisch migrieren, bevor der Build-Dialog
+        # ihn dem Nutzer vorbelegt.
+        migrated = migrate_build_command(self.target_dir)
+        if migrated:
+            version, new_build = migrated
+            self._config["build"] = new_build
+            self._dump_to_debug(
+                "[BASALT] " + gettext("msg_basalt_build_migrated")
+                .format(version=".".join(str(part) for part in version)))
+
         texts = {
             "fresh": gettext("msg_basalt_state_fresh"),
             "update": gettext("msg_basalt_state_update"),

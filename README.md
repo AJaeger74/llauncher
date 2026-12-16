@@ -89,7 +89,7 @@ Free-text field for external/unmanaged CLI parameters not covered by the built-i
 - Live-updates the debug command line preview
 
 ◆ **Basalt Engine Support**
-A second inference engine next to llama.cpp (Basalt v0.7.0):
+A second inference engine next to llama.cpp (Basalt v0.7.0+):
 - Automatic detection of `.basalt` model files (BASALTMF container, not GGUF) and of executables named `basalt`
 - Basalt-mode parameter panel: native flag labels (`--max-context`, `--temperature`, ...), llama.cpp-only rows hidden, sampling sliders wired to Basalt flags (sent only on deviation from default)
 - `basalt serve <model> --python <venv>` command building; install root derived from the model path or from the `basalt_path` config key
@@ -204,7 +204,7 @@ model on a Mac.
 
 ## Basalt Engine
 
-llauncher supports Basalt (v0.7.0) as a second inference engine next to llama.cpp.
+llauncher supports Basalt (v0.7.0+) as a second inference engine next to llama.cpp.
 Full status and the llama.cpp ↔ Basalt parameter mapping: `BASALT-PLAN.md`.
 
 ### Setup and Detection
@@ -245,7 +245,11 @@ dialog (`basalt_manager.py`):
   directory untouched.
 - The Git URL (default `https://github.com/jesdga95/basalt`) and the last
   build command are stored in `~/.llauncher/basalt.json`; the file is
-  created on first use of the dialog if it does not exist yet.
+  created on first use of the dialog if it does not exist yet. When the
+  installation in the target directory reports Basalt >= 0.8.0, a stored
+  build command still based on `requirements.txt` is migrated
+  automatically to the uv-based default (the build itself creates
+  `.venv` via `uv sync`).
 - `.basalt` model files live in one shared directory per user (config key
   `basalt_model_directory`, asked on first use — the Hugging Face download
   dialog offers `.basalt` packs too). After cloning, `<root>/models`
