@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests für das vendored gguf_radar-Paket (gguf-radar 609765d, MIT, © 2026 @Root0ne).
+"""Tests für das vendored gguf_radar-Paket (gguf-radar v0.2.0 d304306, MIT, © 2026 @Root0ne).
 
 Prüft:
 - Verdict-Zuordnung: CLEAN / SUSPICIOUS / MALICIOUS / ERROR

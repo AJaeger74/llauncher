@@ -537,7 +537,7 @@ class llauncher(QMainWindow):
             dlg = GgufScanResultDialog(self, results,
                                        light_theme=self.light_theme)
             dlg.exec()
-            order = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
+            order = {"CLEAN": 0, "INCOMPLETE": 1, "ERROR": 2, "SUSPICIOUS": 3, "MALICIOUS": 4}
             worst = max((r.verdict for r in results),
                         key=lambda v: order.get(v, 0))
             self.debug_text.append(gettext("msg_scan_done").format(

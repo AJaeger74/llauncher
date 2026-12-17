@@ -7,8 +7,9 @@ network weights (`max |W - W'| == 0.0`):
 - Zero-wipes header-to-data and inter-tensor alignment slack
 - Truncates trailing EOF overlays (raw PE, Deflate, ZIP polyglots)
 - Normalizes IEEE-754 negative-zero (-0.0 / 0x8000) scales to +0.0 in the types whose
-  quantizer never writes them, and wipes unused bytes inside zero-scale quantization blocks
-- Optionally replaces or strips an untrusted `tokenizer.chat_template`
+  quantizer never writes them, and wipes the bits of quantization blocks that no weight depends on
+- Optionally replaces or strips the untrusted `tokenizer.chat_template` and its named
+  variants (`tokenizer.chat_template.<name>`)
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,13 @@ from .parser import (
     GGUFValueType,
     align_offset,
     classify_blocks,
+    open_regular_file,
     parse_gguf_stream,
-    unused_data_blocks,
+    unused_data,
 )
+
+TEMPLATE_KEY = "tokenizer.chat_template"
+TEMPLATE_NAMES_KEY = "tokenizer.chat_templates"
 
 
 @dataclass
@@ -52,6 +57,10 @@ class CDRSanitizationResult:
     neg_zero_scales_normalized: int
     template_action: str
     tensor_sha256_preserved: bool
+    # Keys of named chat templates that the clean copy no longer holds, and whether the
+    # array `tokenizer.chat_templates` with their names was removed with them.
+    named_templates_removed: list[str] = field(default_factory=list)
+    template_names_removed: bool = False
 
 
 def _pack_string(s: str) -> bytes:
@@ -94,18 +103,19 @@ def _pack_tensor_info(name: str, dims: tuple[int, ...], ggml_type: int, rel_offs
 
 
 def canonicalize_tensor_bytes(raw: bytes, ggml_type: int) -> tuple[bytes, int, int]:
-    """Zeroes unused bytes inside zero-scale blocks and normalizes -0.0 scales to +0.0.
+    """Clears the unused bits of every block and normalizes -0.0 scales to +0.0.
 
-    The unused bytes are the ones that no dequantized weight depends on, see `ZERO_SCALE_LAYOUTS`.
-    Only whole blocks are accepted, and every block is changed on its own, so a tensor can be
-    passed in chunks.
+    The unused bits are the ones that no dequantized weight depends on, see `ZERO_SCALE_LAYOUTS`. They are
+    exactly the bits that the scan counts. Only whole blocks are accepted, and every block is changed on its
+    own, so a tensor can be passed in chunks.
     """
     layout = ZERO_SCALE_LAYOUTS.get(ggml_type)
     if layout is None:
         return raw, 0, 0
     arr = np.frombuffer(raw, dtype=np.uint8).copy().reshape(-1, layout.block_bytes)
-    neg_zero, all_zero, only_d = classify_blocks(arr, layout)
-    n_dead = int(unused_data_blocks(arr, layout, all_zero, only_d).size)
+    neg_zero, _, _ = classify_blocks(arr, layout)
+    dead, masks, clean = unused_data(arr, layout)
+    n_dead = int(dead.size)
     n_neg = int(np.sum(neg_zero))
     if n_neg > 0:
         for offset in (layout.d, layout.dmin):
@@ -113,8 +123,9 @@ def canonicalize_tensor_bytes(raw: bytes, ggml_type: int) -> tuple[bytes, int, i
                 scale = arr[:, offset].astype(np.uint16) | (arr[:, offset + 1].astype(np.uint16) << 8)
                 arr[scale == 0x8000, offset : offset + 2] = 0
     if n_dead > 0:
-        arr[np.flatnonzero(all_zero), layout.unused_all] = 0
-        arr[np.flatnonzero(only_d), layout.unused_values] = 0
+        # Only blocks with data are cleared. A block that holds what the quantizer writes for zero weights
+        # stays as it is, so the result does not depend on which other blocks share its chunk.
+        arr[dead] = (arr[dead] & ~masks) | clean
     return arr.tobytes(), n_dead, n_neg
 
 
@@ -130,9 +141,9 @@ def sanitize_gguf_file(
     out_p = Path(output_path)
     if in_p.resolve() == out_p.resolve():
         raise ValueError("Output path must differ from input path to prevent in-place corruption.")
-    in_size = in_p.stat().st_size
+    f_in, in_size = open_regular_file(in_p)
 
-    with in_p.open("rb") as f_in:
+    with f_in:
         rep = parse_gguf_stream(
             f_in,
             source_name=str(in_p),
@@ -152,6 +163,8 @@ def sanitize_gguf_file(
         dup_removed = 0
         template_action = "preserved"
         template_replaced = False
+        named_removed: list[str] = []
+        names_removed = False
 
         entries = rep.kv_entries if keep_first_on_duplicate else list(reversed(rep.kv_entries))
         for kv in entries:
@@ -161,15 +174,27 @@ def sanitize_gguf_file(
             seen_keys.add(kv.key)
             if kv.key == "general.alignment":
                 continue  # omit non-default alignment so canonical 32-byte alignment applies
-            if kv.key == "tokenizer.chat_template":
+            is_named = kv.key.startswith(TEMPLATE_KEY + ".")
+            if (strip_template or replace_template is not None) and (
+                kv.key == TEMPLATE_KEY or is_named or kv.key == TEMPLATE_NAMES_KEY
+            ):
+                # With a replacement, only the default key stays, and it holds the trusted text.
+                # A named template is removed in both cases. A runtime that finds no named
+                # template falls back to the default one, which is the replacement or is gone.
+                # The array of names goes with the templates, so that it never lists a name
+                # without a template.
+                if kv.key == TEMPLATE_NAMES_KEY:
+                    names_removed = True
+                elif is_named:
+                    named_removed.append(kv.key)
                 if strip_template:
-                    template_action = "stripped"
-                    continue
-                if replace_template is not None:
+                    if kv.key != TEMPLATE_NAMES_KEY:
+                        template_action = "stripped"
+                elif kv.key == TEMPLATE_KEY:
                     clean_kvs.append((kv.key, int(GGUFValueType.STRING), replace_template, None))
                     template_action = "replaced"
                     template_replaced = True
-                    continue
+                continue
             clean_kvs.append((kv.key, kv.value_type, kv.value, kv.array_elem_type))
 
         if not keep_first_on_duplicate:
@@ -239,6 +264,8 @@ def sanitize_gguf_file(
         dead_blocks_canonicalized=total_dead_fixed,
         neg_zero_scales_normalized=total_neg_zero_fixed,
         template_action=template_action,
+        named_templates_removed=named_removed,
+        template_names_removed=names_removed,
         tensor_sha256_preserved=(total_dead_fixed == 0 and total_neg_zero_fixed == 0),
     )
 
@@ -251,14 +278,17 @@ def build_test_gguf(
     trailing_overlay_bytes: bytes | None = None,
     inject_dead_block_marker: bytes | None = None,
     rng_seed: int = 42,
+    extra_kvs: list[tuple[Any, ...]] | None = None,
 ) -> Path:
     """Builds a compact valid GGUF v3 fixture for unit tests and scanner validation."""
     rng = np.random.default_rng(rng_seed)
-    kvs: list[tuple[str, int, Any]] = [
+    # An entry is (key, type, value), or (key, ARRAY, values, element type).
+    kvs: list[tuple[Any, ...]] = [
         ("general.architecture", int(GGUFValueType.STRING), "llama"),
         ("general.name", int(GGUFValueType.STRING), "gguf-radar-fixture"),
         ("tokenizer.chat_template", int(GGUFValueType.STRING), chat_template),
     ]
+    kvs.extend(extra_kvs or [])
     if alignment != GGUF_DEFAULT_ALIGNMENT:
         kvs.append(("general.alignment", int(GGUFValueType.UINT32), alignment))
 
@@ -294,8 +324,8 @@ def build_test_gguf(
     buf = bytearray()
     buf.extend(GGUF_MAGIC)
     buf.extend(struct.pack("<IQQ", 3, len(tensors_meta), len(kvs)))
-    for k, vt, v in kvs:
-        buf.extend(_pack_kv(k, vt, v))
+    for kv_entry in kvs:
+        buf.extend(_pack_kv(*kv_entry))
     for (tname, dims, gtype, _), roff in zip(tensors_meta, rel_offsets, strict=True):
         buf.extend(_pack_tensor_info(tname, dims, gtype, roff))
 

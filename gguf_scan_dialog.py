@@ -3,11 +3,12 @@
 gguf_scan_dialog – GGUF Radar Security-Scan für heruntergeladene Modell-Dateien.
 
 Nach einem HF-Download (Trigger in hf_download_dialog.py) wird die neue Datei
-im QThread vom vendored gguf_radar-Paket gescannt (gguf-radar 609765d, MIT,
-© 2026 @Root0ne): versteckte Payloads, EOF-Overlays, vergiftete Chat-Templates.
-Das Ergebnis zeigt ein farbcodiertes Verdict-Dialog:
+im QThread vom vendored gguf_radar-Paket gescannt (gguf-radar v0.2.0 d304306,
+MIT, © 2026 @Root0ne): versteckte Payloads, EOF-Overlays, vergiftete
+Chat-Templates. Das Ergebnis zeigt ein farbcodiertes Verdict-Dialog:
 
 - CLEAN        grün
+- INCOMPLETE   blau   (nichts gefunden, aber Teile ungeprüft)
 - SUSPICIOUS   gelb
 - MALICIOUS    rot
 - ERROR        lila
@@ -47,11 +48,14 @@ from basalt_scan import (
 # Verdict → Farbe (lesbar auf dunklem und hellem Hintergrund)
 VERDICT_COLORS = {
     "CLEAN": "#1e8e3e",
+    "INCOMPLETE": "#1971c2",
     "SUSPICIOUS": "#9a6700",
     "MALICIOUS": "#c5221f",
     "ERROR": "#7b1fa2",
 }
-VERDICT_ORDER = {"CLEAN": 0, "ERROR": 1, "SUSPICIOUS": 2, "MALICIOUS": 3}
+# Reihenfolge wie upstream _combine_verdicts: CLEAN < INCOMPLETE < ERROR <
+# SUSPICIOUS < MALICIOUS (für die "schlechtestes Verdict"-Anzeige).
+VERDICT_ORDER = {"CLEAN": 0, "INCOMPLETE": 1, "ERROR": 2, "SUSPICIOUS": 3, "MALICIOUS": 4}
 
 
 # ===================================================================
@@ -126,6 +130,12 @@ def format_scan_details(res: FileScanResult) -> str:
             lines.append(", ".join(meta))
     if res.error:
         lines.append(f"Error: {escape_control(res.error)}")
+    for nc in getattr(res, "not_checked", []):
+        lines.append(gettext("scan_not_checked_line").format(
+            part=escape_control(nc.get("part", "?")),
+            status=escape_control(nc.get("status", "?")),
+            reason=escape_control(nc.get("reason", "")),
+        ))
     if res.overlay_bytes > 0:
         magic = f", magic={escape_control(', '.join(res.overlay_magic))}" if res.overlay_magic else ""
         lines.append(
@@ -376,6 +386,7 @@ class GgufScanResultDialog(QDialog):
             name = escape_control(Path(res.target).name)
             desc_key = {
                 "CLEAN": "scan_verdict_clean_desc",
+                "INCOMPLETE": "scan_verdict_incomplete_desc",
                 "SUSPICIOUS": "scan_verdict_suspicious_desc",
                 "MALICIOUS": "scan_verdict_malicious_desc",
                 "ERROR": "scan_verdict_error_desc",
