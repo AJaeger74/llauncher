@@ -15,6 +15,12 @@ from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+# Scan-Anomalien als Deutsch rendern: I18nManager-Default ist 'de', aber
+# ohne geladene Sprache faellt gettext auf nackte Keys zurueck.
+from i18n import I18nManager
+
+I18nManager.get_instance().load_language("de")
+
 MAGIC = b"BASALTMF"
 HEADER_FMT = struct.Struct("<8sIIQ40s")
 ENTRY_FMT = struct.Struct("<64sQQ32s16s")
@@ -307,6 +313,27 @@ class PaddingDetailTests(unittest.TestCase):
             self.assertNotIn("padding_benign_json", res.basalt_facts)
             hints = {g["hint"] for g in res.basalt_facts["padding_gaps"]}
             self.assertEqual(hints, {"json", "binary"})
+
+    def test_anomalies_follow_language_setting(self):
+        # Engelisch eingestellt -> Scan-Report auf Englisch (Andreas' Fall:
+        # verdict-Texte durften nicht an Deutsch haengen bleiben).
+        from i18n import I18nManager
+        mgr = I18nManager.get_instance()
+        mgr.load_language("en")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                p = build_pack(Path(tmp), {"meta": _meta_json()})
+                with open(p, "r+b") as f:
+                    f.seek(HEADER_BYTES)
+                    f.write(b"\xde\xad\xbe\xef")
+                from basalt_scan import scan_basalt_file
+                res = scan_basalt_file(str(p))
+                self.assertTrue(any("nonzero bytes in padding" in a
+                                    for a in res.anomalies), res.anomalies)
+                self.assertTrue(any("looks like binary" in a
+                                    for a in res.anomalies), res.anomalies)
+        finally:
+            mgr.load_language("de")
 
 
 class HashScanTests(unittest.TestCase):

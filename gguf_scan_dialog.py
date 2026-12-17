@@ -143,7 +143,8 @@ def format_scan_details(res: FileScanResult) -> str:
         if meta:
             lines.append(", ".join(meta))
     if res.error:
-        lines.append(f"Error: {escape_control(res.error)}")
+        lines.append(gettext("scan_gguf_error").format(
+            text=escape_control(res.error)))
     for nc in getattr(res, "not_checked", []):
         lines.append(gettext("scan_not_checked_line").format(
             part=escape_control(nc.get("part", "?")),
@@ -152,32 +153,37 @@ def format_scan_details(res: FileScanResult) -> str:
         ))
     if res.overlay_bytes > 0:
         magic = f", magic={escape_control(', '.join(res.overlay_magic))}" if res.overlay_magic else ""
-        lines.append(
-            f"Overlay: +{res.overlay_bytes} bytes past expected EOF "
-            f"(entropy={res.overlay_entropy:.2f}{magic})"
-        )
+        lines.append(gettext("scan_gguf_overlay").format(
+            overlay=res.overlay_bytes,
+            entropy=f"{res.overlay_entropy:.2f}",
+            magic=magic))
     if res.slack_nonzero_bytes > 0:
-        lines.append(f"Alignment slack: {res.slack_nonzero_bytes} non-zero hidden bytes")
+        lines.append(gettext("scan_gguf_slack").format(
+            count=f"{res.slack_nonzero_bytes:,}"))
     if res.zero_scale_content:
-        lines.append(f"Zero-scale blocks: hidden content ({escape_control(', '.join(res.zero_scale_content))})")
+        lines.append(gettext("scan_gguf_zero_content").format(
+            content=escape_control(", ".join(res.zero_scale_content))))
     if res.dead_block_payloads > 0:
-        lines.append(f"Zero-scale blocks: {res.dead_block_payloads} block(s) do not look like quantizer output")
+        lines.append(gettext("scan_gguf_zero_payloads").format(
+            count=res.dead_block_payloads))
     if res.neg_zero_scales > 0:
-        lines.append(f"Zero-scale blocks: {res.neg_zero_scales} negative-zero scale(s)")
+        lines.append(gettext("scan_gguf_zero_neg").format(
+            count=res.neg_zero_scales))
     if res.duplicate_keys:
-        lines.append(f"Duplicate keys: {escape_control(', '.join(res.duplicate_keys))}")
+        lines.append(gettext("scan_gguf_dup_keys").format(
+            keys=escape_control(", ".join(res.duplicate_keys))))
     if res.template_findings:
-        lines.append(
-            f"Chat template findings (risk={res.template_risk_score}/100, "
-            f"sha256={res.template_sha256[:16]}...):"
-        )
+        lines.append(gettext("scan_gguf_tmpl_findings").format(
+            score=res.template_risk_score,
+            sha16=res.template_sha256[:16]))
         for tf in res.template_findings:
             lines.append(f"  - [{tf.severity}] {escape_control(tf.category)}: {escape_control(tf.description)}")
     for anom in res.anomalies:
         # Diese Anomalien stehen schon oben als eigene Zeilen
         if "Trailing EOF overlay" in anom or "Zero-scale blocks" in anom or "Non-zero hidden bytes" in anom:
             continue
-        lines.append(f"Anomaly: {escape_control(anom)}")
+        lines.append(gettext("scan_gguf_anomaly").format(
+            text=escape_control(anom)))
     # --- Quellen-Verifikation + Provenance-Detail (basalt, am Ende) -----
     if facts:
         if facts.get("sources"):

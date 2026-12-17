@@ -97,19 +97,19 @@ def parse_basalt_header(path):
     with open(path, "rb") as f:
         header = f.read(HEADER_FMT.size)
         if len(header) < HEADER_FMT.size:
-            raise ValueError("Datei zu klein für BASALTMF-Header")
+            raise ValueError(gettext("scan_basalt_err_too_small"))
         magic, version, n_sections, file_bytes, _ = HEADER_FMT.unpack(header)
         if magic != MAGIC:
-            raise ValueError("keine BASALTMF-Magic")
+            raise ValueError(gettext("scan_basalt_err_bad_magic"))
         # Engine liest nur v2; v1-Dateien (Migrationstool) werden mit
         # Notiz gescannt, nicht abgelehnt.
         if version not in (1, 2):
-            raise ValueError(f"unbekannte BASALTMF-Version {version}")
+            raise ValueError(gettext("scan_basalt_err_bad_version").format(version=version))
         if not (0 < n_sections <= MAX_SECTIONS):
-            raise ValueError(f"unplausible Section-Anzahl {n_sections}")
+            raise ValueError(gettext("scan_basalt_err_bad_count").format(n_sections=n_sections))
         table = f.read(n_sections * ENTRY_FMT.size)
         if len(table) < n_sections * ENTRY_FMT.size:
-            raise ValueError("Section-Tabelle abgeschnitten")
+            raise ValueError(gettext("scan_basalt_err_table_truncated"))
     sections = []
     for i in range(n_sections):
         name, off, size, sha, _ = ENTRY_FMT.unpack(
@@ -228,7 +228,7 @@ def apply_full_verification(res, verification):
     """
     for name in verification.get("mismatched", []):
         res.anomalies.append(
-            f"SHA-256-Mismatch (volle Prüfung): Section '{name}'")
+            gettext("scan_basalt_hash_mismatch_full").format(name=name))
     res.basalt_facts["full_hash"] = {
         "total": verification.get("total", 0),
         "verified": verification.get("verified", 0),
@@ -266,31 +266,31 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     # --- Truncation / EOF-Overlay --------------------------------------
     if file_size < file_bytes:
         anomalies.append(
-            f"Datei truncated: {file_size} Bytes vorhanden, "
-            f"Header erwartet {file_bytes}")
+            gettext("scan_basalt_truncated").format(
+                file_size=file_size, file_bytes=file_bytes))
     elif file_size > file_bytes:
         res.overlay_bytes = file_size - file_bytes
         anomalies.append(
-            f"EOF-Overlay: {res.overlay_bytes} Bytes hinter file_bytes "
-            f"({file_bytes})")
+            gettext("scan_basalt_eof_overlay").format(
+                overlay=res.overlay_bytes, file_bytes=file_bytes))
 
     # --- Struktur: Alignment, Bounds, Overlaps --------------------------
     prev_end = None
     for sec in sections:
         if sec["offset"] % SECTION_ALIGN:
             anomalies.append(
-                f"Section '{sec['name']}' nicht 2-MiB-ausgerichtet")
+                gettext("scan_basalt_not_aligned").format(name=sec["name"]))
         if sec["offset"] + sec["size"] > file_bytes:
             anomalies.append(
-                f"Section '{sec['name']}' ragt hinter file_bytes "
-                f"({file_bytes})")
+                gettext("scan_basalt_past_file_bytes").format(
+                    name=sec["name"], file_bytes=file_bytes))
         elif sec["offset"] + sec["size"] > file_size:
             anomalies.append(
-                f"Section '{sec['name']}' ragt hinter das echte "
-                f"Dateiende ({file_size})")
+                gettext("scan_basalt_past_eof").format(
+                    name=sec["name"], file_size=file_size))
         if prev_end is not None and sec["offset"] < prev_end:
             anomalies.append(
-                f"Section '{sec['name']}' überlappt die vorherige Section")
+                gettext("scan_basalt_overlap").format(name=sec["name"]))
         prev_end = max(prev_end or 0, sec["offset"] + sec["size"])
 
     # --- Slack: Padding zwischen Sections muss null sein -----------------
@@ -306,7 +306,8 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
             if sections:
                 table_end = (HEADER_FMT.size
                              + len(sections) * ENTRY_FMT.size)
-                gaps.append((f"Tabelle -> {sections[0]['name']}",
+                gaps.append((gettext("scan_basalt_gap_table").format(
+                                 first=sections[0]["name"]),
                              table_end,
                              min(s["offset"] for s in sections)))
                 for i in range(len(sections) - 1):
@@ -324,7 +325,7 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
                     # der Anhang waere unentdeckt. Valide Packs enden
                     # exakt am Ende der letzten Section (verifiziert am
                     # Qwen4-35B-A3B-Pack).
-                    gaps.append(("Nach letzter Section (Trailing)",
+                    gaps.append((gettext("scan_basalt_gap_trailing"),
                                  last_end, file_bytes))
             for name, start, end in gaps:
                 if end <= start:
@@ -342,11 +343,11 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     if slack_nonzero:
         worst = max(gap_details, key=lambda g: g["nonzero_bytes"])
         pct = round(100 * worst["nonzero_bytes"] / max(worst["size"], 1))
-        hint = f", wirkt wie {worst['hint']}" if worst["hint"] else ""
         anomalies.append(
-            f"{slack_nonzero:,} Nonzero-Bytes im Padding (zwischen Sections "
-            f"oder hinter der letzten Section); groesste Luecke: "
-            f"'{worst['gap']}' ({worst['size']:,} B, {pct} % nonzero{hint})")
+            gettext("scan_basalt_padding_anomaly").format(
+                count=f"{slack_nonzero:,}", gap=worst["gap"],
+                size=f"{worst['size']:,}", pct=pct,
+                hint=worst["hint"] or "?"))
 
     # --- Quick-Hashes: Sections bis QUICK_HASH_MAX_BYTES ----------------
     # (Weight-Blobs laesst der Quick-Scan; Vollpruefung ist on demand)
@@ -367,7 +368,8 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
                 if _sha256_of(f, sec["offset"], sec["size"]) != sec["sha256"]:
                     quick_mismatch += 1
                     anomalies.append(
-                        f"SHA-256-Mismatch: Section '{sec['name']}'")
+                        gettext("scan_basalt_hash_mismatch_section").format(
+                            name=sec["name"]))
                 quick_done += sec["size"]
                 if progress_cb:
                     progress_cb(quick_done, max(quick_total, 1))
@@ -471,9 +473,6 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
             and "CRITICAL" not in {f.severity for f in res.template_findings}):
         res.verdict = "SUSPICIOUS"
         facts["padding_benign_json"] = True
-        anomalies.append(
-            "Padding wirkt wie gutartiges JSON (z. B. veraltete Meta-Drafts "
-            "aus dem Build) — Verdict auf SUSPICIOUS herabgestuft; die "
-            "Sections selbst sind intakt.")
+        anomalies.append(gettext("scan_basalt_padding_benign"))
     res.basalt_facts = facts
     return res
