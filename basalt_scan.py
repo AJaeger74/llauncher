@@ -31,6 +31,13 @@ Verdict-Eskalation des Scanners (nach compute_verdict):
   Manipulation der Section-Daten.
 - Truncation → bleibt SUSPICIOUS über die anomaly-Regel (unvollständiger
   Download ist der wahrscheinlichste Fall).
+- Padding-Triage (17.12.2026): jede Lücke wird benannt und characterisiert
+  (facts["padding_gaps"]: Name, Größe, Nonzero-Anteil, Content-Hint
+  json/text/binary, Stichprobe). Reines JSON-Padding — z. B. veraltete
+  Meta-Drafts aus dem Build — stuft MALICIOUS auf SUSPICIOUS herab,
+  sofern keine anderen harten Funde dagegensprechen. Anlass: der
+  Qwen4-35B-A3B-BE-mlfix-v3.2-Pack, dessen hc8→meta-Lücke ein
+  Meta-Draft ohne head_lora-Key enthielt.
 """
 
 import hashlib
@@ -38,6 +45,8 @@ import json
 import struct
 from pathlib import Path
 from typing import Callable, Optional
+
+from gguf_radar.safe_text import escape_control
 
 try:
     from i18n import I18nManager
@@ -134,6 +143,53 @@ def quick_hash_candidates(sections):
     Pruefung ist die on-demand-Vollverifikation.
     """
     return [s for s in sections if s["size"] <= QUICK_HASH_MAX_BYTES]
+
+
+def _classify_padding(data: bytes) -> str:
+    """Grobes Format-Intent der Nonzero-Inhalte einer Padding-Luecke.
+
+    'json'   — der Nullen-bereinigte Nonzero-Bereich parst als JSON
+               (abgeschnitten bei 64 MiB).
+    'text'   — >= 90 % der ersten 4096 Nonzero-Bytes sind druckbare
+               ASCII-Zeichen (inkl. Tab/CR/LF).
+    'binary' — alles andere.
+    """
+    nz = data.strip(b"\x00")
+    if not nz:
+        return ""
+    try:
+        json.loads(nz[:64 * 1024 * 1024])
+        return "json"
+    except ValueError:
+        pass
+    probe = nz[:4096]
+    printable = sum(1 for b in probe if 32 <= b < 127 or b in (9, 10, 13))
+    if printable >= 0.9 * len(probe):
+        return "text"
+    return "binary"
+
+
+def _gap_detail(name: str, start: int, data: bytes, nonzero: int) -> dict:
+    """Messwert-Eintrag fuer eine Padding-Luecke mit Nonzero-Inhalten.
+
+    llauncher-Erweiterung (17.12.2026): benennt die Luecke und liefert
+    Groesse, Nonzero-Anteil, Content-Hint und eine Stichprobe — eine
+    nackte Gesamtzahl ohne Ort und Inhalt war bei der Triage kaum
+    verwertbar.
+    """
+    first = next((i for i, b in enumerate(data) if b != 0), None)
+    sample = ""
+    if first is not None:
+        sample = escape_control(data[first:first + 64].decode("utf-8", "replace"))
+    return {
+        "gap": name,
+        "offset": start,
+        "size": len(data),
+        "nonzero_bytes": nonzero,
+        "first_nonzero_offset": None if first is None else start + first,
+        "hint": _classify_padding(data),
+        "sample": sample,
+    }
 
 
 def verify_basalt_hashes(path, progress_cb: Optional[Callable[[int, int], None]] = None):
@@ -239,43 +295,58 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
 
     # --- Slack: Padding zwischen Sections muss null sein -----------------
     # (Format: "the bytes between sections are zero")
+    # llauncher-Erweiterung (17.12.2026): jede Luecke benennen, vermessen
+    # und characterisieren — Details haengen als facts["padding_gaps"] am
+    # Result und landen im Scan-Report.
     slack_nonzero = 0
+    gap_details: list = []
     try:
         with open(p, "rb") as f:
             gaps = []
             if sections:
                 table_end = (HEADER_FMT.size
                              + len(sections) * ENTRY_FMT.size)
-                gaps.append((table_end,
+                gaps.append((f"Tabelle -> {sections[0]['name']}",
+                             table_end,
                              min(s["offset"] for s in sections)))
-            for i in range(len(sections) - 1):
-                gaps.append((sections[i]["offset"] + sections[i]["size"],
-                             sections[i + 1]["offset"]))
-            for start, end in gaps:
+                for i in range(len(sections) - 1):
+                    gaps.append((
+                        f"{sections[i]['name']} -> {sections[i + 1]['name']}",
+                        sections[i]["offset"] + sections[i]["size"],
+                        sections[i + 1]["offset"]))
+                last_end = max(s["offset"] + s["size"] for s in sections)
+                if file_size >= file_bytes and last_end < file_bytes:
+                    # Trailing-Region: Hinter der letzten Section bis
+                    # file_bytes muss ebenfalls null sein. Sonst
+                    # schliessen der Overlay-Check (file_bytes
+                    # mitgeschrieben -> file_size == file_bytes) und der
+                    # Section-Slack-Check (Anhang ist keine Section) —
+                    # der Anhang waere unentdeckt. Valide Packs enden
+                    # exakt am Ende der letzten Section (verifiziert am
+                    # Qwen4-35B-A3B-Pack).
+                    gaps.append(("Nach letzter Section (Trailing)",
+                                 last_end, file_bytes))
+            for name, start, end in gaps:
                 if end <= start:
                     continue
                 f.seek(start)
                 data = f.read(end - start)
-                slack_nonzero += len(data) - data.count(0)
-            # Trailing-Region: Hinter der letzten Section bis file_bytes
-            # muss ebenfalls null sein. Sonst schliessen der Overlay-Check
-            # (file_bytes mitgeschrieben → file_size == file_bytes) und der
-            # Section-Slack-Check (Anhang ist keine Section) — der Anhang
-            # wäre unentdeckt. Valide Packs enden exakt am Ende der letzten
-            # Section (verifiziert am Qwen4-35B-A3B-Pack).
-            if sections and file_size >= file_bytes:
-                last_end = max(s["offset"] + s["size"] for s in sections)
-                if last_end < file_bytes:
-                    f.seek(last_end)
-                    data = f.read(file_bytes - last_end)
-                    slack_nonzero += len(data) - data.count(0)
+                nz = sum(1 for b in data if b != 0)
+                slack_nonzero += nz
+                if nz:
+                    gap_details.append(_gap_detail(name, start, data, nz))
     except OSError:
         pass
+    facts["padding_gaps"] = gap_details
     res.slack_nonzero_bytes = slack_nonzero
     if slack_nonzero:
+        worst = max(gap_details, key=lambda g: g["nonzero_bytes"])
+        pct = round(100 * worst["nonzero_bytes"] / max(worst["size"], 1))
+        hint = f", wirkt wie {worst['hint']}" if worst["hint"] else ""
         anomalies.append(
-            f"{slack_nonzero} Nonzero-Bytes im Padding (zwischen Sections "
-            f"oder hinter der letzten Section)")
+            f"{slack_nonzero:,} Nonzero-Bytes im Padding (zwischen Sections "
+            f"oder hinter der letzten Section); groesste Luecke: "
+            f"'{worst['gap']}' ({worst['size']:,} B, {pct} % nonzero{hint})")
 
     # --- Quick-Hashes: Sections bis QUICK_HASH_MAX_BYTES ----------------
     # (Weight-Blobs laesst der Quick-Scan; Vollpruefung ist on demand)
@@ -389,5 +460,20 @@ def scan_basalt_file(path, progress_cb: Optional[Callable[[int, int], None]] = N
     # gewichten als die anomaly-Regel (die gaebe nur SUSPICIOUS).
     if quick_mismatch or res.overlay_bytes > 0:
         res.verdict = "MALICIOUS"
+    # Padding-Triage: reines JSON-Padding (gutartige Build-Restlinge,
+    # z. B. veraltete Meta-Drafts) soll nicht automatisch MALICIOUS
+    # bedeuten — herabstufen auf SUSPICIOUS, sofern keine anderen
+    # harten Funde dagegensprechen.
+    if (res.verdict == "MALICIOUS" and slack_nonzero and gap_details
+            and all(g["hint"] == "json" for g in gap_details)
+            and not quick_mismatch and res.overlay_bytes == 0
+            and not res.zero_scale_content
+            and "CRITICAL" not in {f.severity for f in res.template_findings}):
+        res.verdict = "SUSPICIOUS"
+        facts["padding_benign_json"] = True
+        anomalies.append(
+            "Padding wirkt wie gutartiges JSON (z. B. veraltete Meta-Drafts "
+            "aus dem Build) — Verdict auf SUSPICIOUS herabgestuft; die "
+            "Sections selbst sind intakt.")
     res.basalt_facts = facts
     return res

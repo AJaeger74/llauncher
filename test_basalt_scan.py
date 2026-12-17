@@ -220,6 +220,95 @@ class StructuralScanTests(unittest.TestCase):
                             res.anomalies)
 
 
+class PaddingDetailTests(unittest.TestCase):
+    """Padding-Triage (17.12.2026): benannte Luecken, Content-Hints und
+    der JSON-Downgrade MALICIOUS -> SUSPICIOUS. Anlass: der
+    Qwen4-35B-A3B-BE-mlfix-v3.2-Pack mit einem veralteten Meta-Draft
+    (JSON) in der hc8->meta-Luecke."""
+
+    def _pack_with_json_padding(self, tmp):
+        """Pack mit JSON-Blob in der Luecke zwischen meta und dense."""
+        meta = _meta_json()
+        p = build_pack(Path(tmp), {"meta": meta, "dense": b"\x01" * 5000})
+        # Luecke zwischen meta (bei 2 MiB) und dense (bei 4 MiB):
+        gap_start = ALIGN + len(meta) + 64
+        blob = json.dumps({"format": "basalt", "version": 2,
+                           "name": "Stale Draft"}).encode()
+        with open(p, "r+b") as f:
+            f.seek(gap_start)
+            f.write(blob)
+        return p
+
+    def test_json_padding_downgrades_to_suspicious(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._pack_with_json_padding(tmp)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "SUSPICIOUS")
+            self.assertTrue(res.basalt_facts.get("padding_benign_json"))
+            gaps = res.basalt_facts["padding_gaps"]
+            self.assertTrue(gaps)
+            self.assertTrue(all(g["hint"] == "json" for g in gaps))
+            self.assertTrue(any(g["gap"].startswith("meta ->") for g in gaps),
+                            gaps)
+            self.assertTrue(any("Nonzero-Bytes im Padding" in a
+                                for a in res.anomalies), res.anomalies)
+
+    def test_binary_padding_stays_malicious(self):
+        # \xde\xad\xbe\xef im Padding -> Hint 'binary', kein Downgrade:
+        # Nonzero-Padding bleibt MALICIOUS (compute_verdict-Regel).
+        with tempfile.TemporaryDirectory() as tmp:
+            p = build_pack(Path(tmp), {"meta": _meta_json()})
+            with open(p, "r+b") as f:
+                f.seek(HEADER_BYTES)
+                f.write(b"\xde\xad\xbe\xef")
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            gaps = res.basalt_facts["padding_gaps"]
+            self.assertEqual(len(gaps), 1)
+            self.assertEqual(gaps[0]["hint"], "binary")
+            self.assertIn("sample", gaps[0])
+
+    def test_gap_detail_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._pack_with_json_padding(tmp)
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            g = next(g for g in res.basalt_facts["padding_gaps"]
+                     if g["hint"] == "json")
+            self.assertGreaterEqual(g["size"], g["nonzero_bytes"])
+            self.assertGreater(g["nonzero_bytes"], 0)
+            self.assertIsNotNone(g["first_nonzero_offset"])
+            self.assertIn("Stale", g["sample"])
+            # Anomaly nennt die groesste Luecke + Content-Hint
+            self.assertTrue(any("meta -> dense" in a for a in res.anomalies),
+                            res.anomalies)
+            self.assertTrue(any("wirkt wie json" in a for a in res.anomalies),
+                            res.anomalies)
+
+    def test_mixed_hints_no_downgrade(self):
+        # JSON in einer Luecke + Binary-Bytes in einer anderen ->
+        # kein 'all json' -> Verdict bleibt MALICIOUS.
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = _meta_json()
+            p = build_pack(Path(tmp), {"meta": meta, "dense": b"\x01" * 5000,
+                                       "extra": b"y" * 300})
+            # JSON in die meta->dense-Luecke, \xde in die dense->extra-Luecke
+            with open(p, "r+b") as f:
+                f.seek(ALIGN + len(meta) + 64)
+                f.write(json.dumps({"format": "basalt"}).encode())
+                dense_end = 2 * ALIGN + 5000
+                f.seek(dense_end + 64)
+                f.write(b"\xde\xad\xbe\xef")
+            from basalt_scan import scan_basalt_file
+            res = scan_basalt_file(str(p))
+            self.assertEqual(res.verdict, "MALICIOUS")
+            self.assertNotIn("padding_benign_json", res.basalt_facts)
+            hints = {g["hint"] for g in res.basalt_facts["padding_gaps"]}
+            self.assertEqual(hints, {"json", "binary"})
+
+
 class HashScanTests(unittest.TestCase):
     def _pack(self, tmp, tamper=None):
         return build_pack(

@@ -418,6 +418,8 @@
   "filter_model_files": "Model files (*.gguf *.basalt);;All files (*)",
   "scan_basalt_header": "BASALTMF v{version} — {sections} sections, {size}",
   "scan_basalt_hash_quick": "Hash check (quick, sections ≤ 32 MiB): {checked} checked{note}",
+  "scan_basalt_padding_header": "Padding details (nonzero bytes between or after sections):",
+  "scan_basalt_padding_gap": "  Gap '{gap}': {size} B, {nonzero} nonzero ({pct} %), looks like {hint} — sample: {sample}",
   "scan_basalt_hash_quick_mismatch_note": " — {mismatch} mismatches!",
   "scan_basalt_hash_full_ok": "Hash check (full): {verified}/{total} sections OK",
   "scan_basalt_hash_mismatch": "Hash check (full): {mismatch} mismatches: {names}",

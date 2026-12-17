@@ -95,6 +95,20 @@ def format_scan_details(res: FileScanResult) -> str:
                     mismatch=qm)
             lines.append(gettext("scan_basalt_hash_quick").format(
                 checked=facts.get("quick_hash_checked", 0), note=note))
+        # Padding-Triage-Details (llauncher-Erweiterung): benannte Luecken
+        # mit Nonzero-Anteil, Content-Hint und Stichprobe.
+        pads = facts.get("padding_gaps") or []
+        if pads:
+            lines.append(gettext("scan_basalt_padding_header"))
+            for g in pads:
+                pct = round(100 * g["nonzero_bytes"] / max(g["size"], 1))
+                lines.append(gettext("scan_basalt_padding_gap").format(
+                    gap=escape_control(g["gap"]),
+                    size=f"{g['size']:,}",
+                    nonzero=f"{g['nonzero_bytes']:,}",
+                    pct=pct,
+                    hint=escape_control(g.get("hint") or "?"),
+                    sample=escape_control(g.get("sample") or "")))
         # Template-Headerzeile kommt weiter unten (gemeinsam mit GGUF);
         # ohne Template das benannte Protokoll zeigen (INFO).
         if not (res.template_findings or res.template_risk_score) \
