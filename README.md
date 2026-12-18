@@ -365,7 +365,7 @@ Verified on Linux; macOS behavior is untested (documented limitation in
                       # Basalt/llama-server process holds the file open.
 
 ./                      # Project directory
-├── llauncher.py              # Main window / orchestrator (entry point, ~3100 lines)
+├── llauncher.py              # Main window / orchestrator (entry point, ~540 lines)
 │
 ├── core/                     # Foundation: config, i18n, shared parameter vocabulary
 │   ├── i18n.py               # I18nManager + gettext system
@@ -395,18 +395,26 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 │   ├── hf_download_dialog.py # Hugging Face model download dialog
 │   ├── gguf_scan_dialog.py   # Cancellable scan progress dialog (GGUF + .basalt)
 │   ├── fork_manager.py       # Clone/build/switch llama.cpp forks
-│   └── basalt_manager.py     # Basalt install/update dialog (clone+build / pull+build)
+│   ├── basalt_manager.py     # Basalt install/update dialog (clone+build / pull+build)
+│   ├── dialogs_mixin.py      # DialogsMixin: settings/fork/basalt/HF-download dialogs
+│   ├── preset_config_mixin.py # PresetConfigMixin: save/load/apply presets + config
+│   └── model_mixin.py        # ModelMixin: model scan, dropdown, mmproj validation
 │
 ├── runtime/                  # Process lifecycle + hardware/output monitoring
 │   ├── process_runner.py     # ProcessRunner + terminate_by_pid()
 │   ├── process_inspector.py  # Runtime process arg introspection
 │   ├── process_signals.py    # GPU monitor startup + free VRAM queries
 │   ├── gpu_monitor.py        # GPUMonitor QThread with nvidia-smi polling
-│   └── output_rules.py       # Server-log rules mapped to automatic actions
+│   ├── output_rules.py       # Server-log rules mapped to automatic actions
+│   ├── process_mixin.py      # ProcessMixin: start/stop, exe/dir handling, load process args
+│   ├── monitoring_mixin.py   # MonitoringMixin: VRAM/GPU/slots + VBR calibration
+│   └── serverlog_mixin.py    # ServerLogMixin: log tailer, output rules, auto-restart
 │
 ├── benchmark/                # Benchmarking
 │   ├── benchmark_manager.py  # Benchmark lifecycle orchestration
-│   └── http_benchmark_thread.py  # HTTP streaming benchmark QThread
+│   ├── http_benchmark_thread.py  # HTTP streaming benchmark QThread
+│   ├── basalt_log.py             # Basalt done-line timing parser (server.log fallback)
+│   └── benchmark_mixin.py        # BenchmarkMixin: benchmark flow + prompt/rating dialog
 │
 ├── scripts/                  # Standalone one-off utilities
 │   ├── measure_floor.py      # VBR lazy-mode pool floor measurement script
@@ -440,7 +448,7 @@ For vision models:
 - **GPU Monitoring**: nvidia-smi (NVIDIA-only)
 - **Process Management**: QThread with multi-signal shutdown (SIGINT→SIGTERM→SIGKILL)
 - **Styling**: Qt Style Sheet (QSS)
-- **Modularized**: ~17,900 lines across 34 modules plus 19 test files; `llauncher.py` acts as orchestrator (~3,100 lines)
+- **Modularized**: ~18,000 lines across ~42 modules plus 19 test files; `llauncher.py` is a thin orchestrator (~540 lines) composing seven responsibility mixins (benchmark, process, monitoring, serverlog, dialogs, preset-config, model) via inheritance
 - **Signal Handling**: Custom `object` type signals to avoid PyQt6 32-bit int truncation on large value emissions (progress sizes)
 - **i18n**: JSON-based translation system with lazy loading and runtime language switching
 - **Chat Templates**: Automatic template formatting per model family to prevent generation collapse during benchmarks

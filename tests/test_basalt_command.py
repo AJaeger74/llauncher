@@ -547,8 +547,8 @@ def test_save_active_preset_basalt_uses_basalt_path():
     """Basalt-Presets speichern den Installations-Root unter `basalt_path`
     statt `llama_cpp_path` (Nutzer-Konvention, 2026-12-08)."""
     import json
-    import storage
-    import preset_manager
+    from core import storage
+    from ui import preset_manager
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")

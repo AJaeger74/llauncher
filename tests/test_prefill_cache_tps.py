@@ -68,6 +68,7 @@ def _run_finished(metrics):
     und liefert (captured_kwargs, debug_text_lines)."""
     from unittest.mock import patch
     import llauncher as ll_mod
+    import benchmark.benchmark_mixin as bm
 
     # Tests pruefen englische Debug-Zeilen — Sprache deterministisch
     # auf 'en' setzen, unabhaengig davon, was andere Test-Module laden.
@@ -82,7 +83,7 @@ def _run_finished(metrics):
         captured["_tokens"] = tokens
 
     win = _FakeWindow(metrics)
-    with patch.object(ll_mod, "ask_quality_and_save_benchmark", fake_ask):
+    with patch.object(bm, "ask_quality_and_save_benchmark", fake_ask):
         ll_mod.llauncher.on_benchmark_finished(win, tps=438.0, token_count=1487)
     return captured, win.debug_text.lines
 
@@ -216,7 +217,7 @@ class BasaltDoneLineTests(unittest.TestCase):
         # HTTP-Antwort ohne Timings (adoptierter Server, Standard-Modus):
         # die Fallback-Zahlen fuellen Preload- + Gen-Sektionen.
         from unittest.mock import patch
-        import llauncher as ll_mod
+        import benchmark.benchmark_mixin as bm
         metrics = {
             "eval_time": None, "prompt_eval_time": None,
             "prefill_tokens": 9991, "completion_tokens": 2046,
@@ -224,7 +225,7 @@ class BasaltDoneLineTests(unittest.TestCase):
         }
         done = {"prompt_eval_time_ms": 1000.0, "prefill_tokens": 9991,
                 "eval_time_ms": 3933.0, "gen_tokens": 2046}
-        with patch.object(ll_mod, "read_basalt_done_metrics",
+        with patch.object(bm, "read_basalt_done_metrics",
                           return_value=done):
             cap, debug_lines = _run_finished(metrics)
         # Preload: 9991 Tokens / 1.0s
@@ -237,14 +238,14 @@ class BasaltDoneLineTests(unittest.TestCase):
     def test_http_timings_take_precedence_over_done_line(self):
         # Liefern die HTTP-Timings Werte, darf der Fallback nicht eingreifen.
         from unittest.mock import patch
-        import llauncher as ll_mod
+        import benchmark.benchmark_mixin as bm
         metrics = {
             "eval_time": 2.0, "prompt_eval_time": 1.0,
             "prefill_tokens": 1000, "completion_tokens": 100,
             "total_tokens": 1100,
         }
         called = []
-        with patch.object(ll_mod, "read_basalt_done_metrics",
+        with patch.object(bm, "read_basalt_done_metrics",
                           side_effect=lambda *a, **k: called.append(1)):
             cap, _ = _run_finished(metrics)
         self.assertEqual(called, [])  # Fallback ueberhaupt nicht aufgerufen

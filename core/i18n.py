@@ -87,7 +87,28 @@ class I18nManager:
         return cls._instance
 
 
-# Convenience function for module-level access
+# Convenience functions for module-level access
 def gettext(key: str) -> str:
-    """Short-hand for i18n.get_instance().gettext(key)."""
-    return I18nManager.get_instance().gettext(key)
+    """Translated string for key; falls back to the key itself on error."""
+    try:
+        return I18nManager.get_instance().gettext(key)
+    except Exception:
+        return key
+
+
+def translatable(key: str, **kwargs) -> str:
+    """Translated string with optional .format(**kwargs) substitution.
+
+    Falls Translation fehlt, wird der Key zurueckgegeben (mit format args
+    falls vorhanden).
+    """
+    try:
+        translated = I18nManager.get_instance().gettext(key)
+        return translated.format(**kwargs) if kwargs else translated
+    except Exception:
+        return key.format(**kwargs) if kwargs else key
+
+
+def t(key: str, **kwargs) -> str:
+    """Shortcut for translatable()."""
+    return translatable(key, **kwargs)
