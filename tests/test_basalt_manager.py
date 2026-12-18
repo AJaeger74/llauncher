@@ -289,21 +289,21 @@ class DialogSmokeTests(unittest.TestCase):
         self.assertEqual(self.dlg.state, 'update')
         self.assertTrue(self.dlg.action_btn.isEnabled())
 
-    def test_no_git_target_disables_button(self):
+    def test_no_git_target_enables_button(self):
         target = _tmpdir() / 'release'
         (target / 'bin').mkdir(parents=True)
         (target / 'bin' / 'basalt').write_bytes(b'')
         self.dlg.dir_path_edit.setText(str(target))
         self.assertEqual(self.dlg.state, 'no_git')
-        self.assertFalse(self.dlg.action_btn.isEnabled())
+        self.assertTrue(self.dlg.action_btn.isEnabled())
 
-    def test_blocked_target_disables_button(self):
+    def test_blocked_target_enables_button(self):
         target = _tmpdir() / 'fremd'
         target.mkdir()
         (target / 'random.txt').write_text('x')
         self.dlg.dir_path_edit.setText(str(target))
         self.assertEqual(self.dlg.state, 'blocked')
-        self.assertFalse(self.dlg.action_btn.isEnabled())
+        self.assertTrue(self.dlg.action_btn.isEnabled())
 
     def test_url_change_is_persisted_on_action(self):
         # _run_action speichert die URL nach basalt.json, bevor geklont wird;
@@ -316,6 +316,57 @@ class DialogSmokeTests(unittest.TestCase):
             mock_clone.assert_called_once_with('https://example.com/basalt.git')
         cfg = load_basalt_config()
         self.assertEqual(cfg['repo'], 'https://example.com/basalt.git')
+
+    def test_run_action_nonwritable_warns_and_skips_clone(self):
+        target = _tmpdir() / 'ro'
+        target.mkdir()
+        with patch("os.access", return_value=False):
+            self.dlg.dir_path_edit.setText(str(target))
+            self.dlg.url_edit.setText('https://example.com/basalt.git')
+            captured = []
+            with patch.object(basalt_manager.QMessageBox, 'warning',
+                              side_effect=lambda *a, **k: captured.append(a)), \
+                    patch.object(self.dlg, '_do_clone') as clone:
+                self.dlg._run_action()
+            self.assertEqual(len(captured), 1)
+            clone.assert_not_called()
+            self.assertIn('Schreibzugriff', captured[0][2])
+
+    def test_run_action_no_git_shows_info_and_skips_worker(self):
+        target = _tmpdir() / 'release'
+        (target / 'bin').mkdir(parents=True)
+        exe = target / 'bin' / 'basalt'
+        exe.write_text('#!/bin/sh\necho "basalt 0.7.0"\n')
+        exe.chmod(0o755)
+        self.dlg.dir_path_edit.setText(str(target))
+        self.assertEqual(self.dlg.state, 'no_git')
+        self.dlg.url_edit.setText('https://example.com/basalt.git')
+        captured = []
+        with patch.object(basalt_manager.QMessageBox, 'information',
+                          side_effect=lambda *a, **k: captured.append(a)), \
+                patch.object(self.dlg, '_do_clone') as clone, \
+                patch.object(self.dlg, '_do_pull') as pull:
+            self.dlg._run_action()
+            clone.assert_not_called()
+            pull.assert_not_called()
+        self.assertEqual(len(captured), 1)
+
+    def test_run_action_blocked_shows_info_and_skips_worker(self):
+        target = _tmpdir() / 'fremd'
+        target.mkdir()
+        (target / 'random.txt').write_text('x')
+        self.dlg.dir_path_edit.setText(str(target))
+        self.assertEqual(self.dlg.state, 'blocked')
+        self.dlg.url_edit.setText('https://example.com/basalt.git')
+        captured = []
+        with patch.object(basalt_manager.QMessageBox, 'information',
+                          side_effect=lambda *a, **k: captured.append(a)), \
+                patch.object(self.dlg, '_do_clone') as clone, \
+                patch.object(self.dlg, '_do_pull') as pull:
+            self.dlg._run_action()
+            clone.assert_not_called()
+            pull.assert_not_called()
+        self.assertEqual(len(captured), 1)
 
     def test_elapsed_format(self):
         self.assertEqual(self.dlg._format_elapsed(3661), '01:01:01')

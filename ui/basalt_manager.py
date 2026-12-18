@@ -522,14 +522,12 @@ class BasaltManagerDialog(QDialog):
         }
         self.status_label.setText(texts.get(self.state, ""))
 
-        if self.state in ("fresh", "update"):
-            self.action_btn.setEnabled(True)
-            self.action_btn.setText(
-                gettext("btn_basalt_clone_build") if self.state == "fresh"
-                else gettext("btn_basalt_update_build")
-            )
+        # Button fuer alle Zustaende aktiv lassen — auch no_git/blocked
+        # sollen beim Klick eine Rueckmeldung geben (kein stilles Disable).
+        self.action_btn.setEnabled(True)
+        if self.state == "update":
+            self.action_btn.setText(gettext("btn_basalt_update_build"))
         else:
-            self.action_btn.setEnabled(False)
             self.action_btn.setText(gettext("btn_basalt_clone_build"))
 
     def _dump_to_debug(self, message: str):
@@ -540,7 +538,7 @@ class BasaltManagerDialog(QDialog):
     # ---- Aktion: Klonen oder Pullen ----
 
     def _run_action(self):
-        if not self.target_dir or self.state not in ("fresh", "update"):
+        if not self.target_dir or self.state not in ("fresh", "update", "no_git", "blocked"):
             QMessageBox.warning(self, gettext("basalt_result_title"),
                                 gettext("msg_no_directory_selected"))
             return
@@ -569,8 +567,16 @@ class BasaltManagerDialog(QDialog):
             self._dump_to_debug("[BASALT]" + gettext("msg_basalt_cloning")
                                 .format(url=url, path=self.target_dir))
             self._do_clone(url)
-        else:
+        elif self.state == "update":
             self._do_pull()
+        elif self.state == "no_git":
+            QMessageBox.information(self, gettext("basalt_result_title"),
+                                     gettext("msg_basalt_state_no_git"))
+            self._update_state()
+        elif self.state == "blocked":
+            QMessageBox.information(self, gettext("basalt_result_title"),
+                                     gettext("msg_basalt_state_blocked"))
+            self._update_state()
 
     def _do_clone(self, url):
         # Alten Thread sicher parken (nie QThread.terminate())
