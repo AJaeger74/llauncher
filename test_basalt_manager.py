@@ -680,9 +680,10 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
 
     def test_find_executables_includes_basalt(self):
         from PyQt6.QtCore import Qt
+        from gguf_utils import find_exe_by_name
         self.window.basalt_path = str(self.install)
         self.window.find_executables()
-        idx = self.window.exe_combo.findText('basalt')
+        idx = find_exe_by_name(self.window.exe_combo, 'basalt')
         self.assertGreaterEqual(idx, 0, self._combo_texts())
         self.assertEqual(
             self.window.exe_combo.itemData(idx, role=Qt.ItemDataRole.UserRole),
@@ -711,9 +712,10 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
 
     def test_switch_selects_basalt_in_combo(self):
+        from gguf_utils import exe_display_name
         self.dlg._switch_to_basalt()
-        self.assertEqual(self.window.exe_combo.currentText(), 'basalt',
-                         self._combo_texts())
+        self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
+                         'basalt', self._combo_texts())
 
     def test_switch_switches_panel_to_basalt_mode(self):
         from command_builder import is_basalt_model
@@ -733,9 +735,11 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertTrue(rows['-c']['label'].isVisible())
 
     def test_switch_via_question_yes(self):
+        from gguf_utils import exe_display_name
         with patch.object(basalt_manager, '_ask_question', return_value=True):
             self.dlg._ask_set_path()
-        self.assertEqual(self.window.exe_combo.currentText(), 'basalt')
+        self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
+                         'basalt')
 
     def test_switch_via_question_no_leaves_state(self):
         with patch.object(basalt_manager, '_ask_question', return_value=False):
@@ -755,10 +759,13 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
 
     def test_manual_exe_change_fires_on_exe_changed(self):
         from command_builder import is_basalt_model
+        from gguf_utils import find_exe_by_name
         self.window.basalt_path = str(self.install)
         self.window.find_executables()
         # Manuelle Auswahl (wie ein User-Klick in der Combo)
-        self.window.exe_combo.setCurrentText('basalt')
+        idx = find_exe_by_name(self.window.exe_combo, 'basalt')
+        self.assertGreaterEqual(idx, 0, self._combo_texts())
+        self.window.exe_combo.setCurrentIndex(idx)
         self.app.processEvents()
         # on_exe_changed hat gefeuert: Config + Basalt-Modus
         cfg_path = self.home / '.llauncher' / 'config.json'

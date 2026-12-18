@@ -7,6 +7,7 @@ import os
 import re
 import struct
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -702,13 +703,160 @@ def combo_is_not_found(combo) -> bool:
         return False
 
 
+# Trennzeichen fuer angereicherte Executable-Anzeigetexte. exe_display_name()
+# schneidet davor ab, damit die klare Engine-Name-Logik ("basalt",
+# "llama-server") unveraendert bleibt, obwohl die Combo auch Eintraege wie
+# "basalt · 0.8.0 · built 2026-12-18 12:00" zeigt.
+EXE_INFO_SEP = " · "
+
+# Cache pro Executable-Pfad: --version wird nur einmal pro Binärdatei ausgeführt.
+_EXE_VERSION_CACHE: dict = {}
+
+
+def get_exe_version_info(exe_path) -> dict:
+    """Version + Build-Zeit eines Engine-Executables bestimmen.
+
+    Führt `<exe> --version` aus (Timeout 3 s, Ergebnis pro Pfad gecacht) und
+    leitet die Build-Zeit aus der Datei-MTime ab — llama.cpp und Basalt
+    stellen kein Build-Datum im --version-Output bereit, die MTime der (lokal
+    gebauten) Binärdatei ist die praktische Build-Zeit. Jede Seite ist
+    optional: bei Fehlern bleibt sie None und die Anzeige schrumpft auf den
+    nackten Namen.
+
+    Returns:
+        dict: version (str|None), build_time (str|None), detail (str, Rohtext
+        für den Combo-Tooltip).
+    """
+    if not exe_path:
+        return {"version": None, "build_time": None, "detail": ""}
+    try:
+        resolved = Path(exe_path).resolve()
+        mtime = resolved.stat().st_mtime
+        cache_key = f"{resolved}|{mtime}"
+    except OSError:
+        cache_key = str(exe_path)
+    if cache_key in _EXE_VERSION_CACHE:
+        return _EXE_VERSION_CACHE[cache_key]
+
+    version = None
+    detail_lines = []
+    try:
+        proc = subprocess.run(
+            [str(exe_path), "--version"],
+            capture_output=True, text=True, timeout=3,
+        )
+        raw = (proc.stdout or "") + (proc.stderr or "")
+        detail_lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        if detail_lines:
+            first = re.sub(r"^version\s*:\s*", "", detail_lines[0],
+                           flags=re.IGNORECASE).strip()
+            tokens = first.split()
+            # Redundanten Engine-Namen am Zeilenanfang ueberspringen
+            # ("basalt 0.8.0" -> "0.8.0")
+            exe_base = Path(str(exe_path)).name.lower()
+            if tokens and tokens[0].lower().lstrip("v") == exe_base \
+                    and len(tokens) > 1:
+                tokens = tokens[1:]
+            version = tokens[0] if tokens else None
+    except Exception:
+        version = None
+        detail_lines = []
+
+    build_time = None
+    try:
+        build_time = datetime.fromtimestamp(
+            Path(exe_path).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        build_time = None
+
+    info = {
+        "version": version,
+        "build_time": build_time,
+        "detail": " | ".join(detail_lines),
+    }
+    _EXE_VERSION_CACHE[cache_key] = info
+    return info
+
+
+def exe_display_name(text) -> str:
+    """Klarer Executable-Name aus (ggf. angereichertem) Combo-Item-Text.
+
+    Angereichert ist der Text als '<name> · <version> · built <datum>';
+    zurück kommt der Teil vor dem ersten Trennzeichen. Nackte Namen
+    ('basalt') bleiben unverändert — so funktioniert die Name-Logik für
+    sowohl von add_exe_item() erzeugte als auch direkt per addItem()
+    gesetzte Einträge.
+    """
+    return (text or "").split(EXE_INFO_SEP)[0].strip()
+
+
+def format_exe_item(name: str, info: dict, built_label: str = "built") -> str:
+    """Combo-Item-Text aus Name + Versions-Infos (fehlende Teile entfallen).
+
+    built_label: Wort vor der Build-Zeit — Aufrufer koennen einen
+    uebersetzten Label-String durchreichen (gguf_utils bleibt i18n-frei).
+    """
+    parts = [name]
+    if info.get("version"):
+        parts.append(info["version"])
+    if info.get("build_time"):
+        parts.append(f"{built_label} {info['build_time']}")
+    return EXE_INFO_SEP.join(parts)
+
+
+def add_exe_item(combo, name: str, exe_path=None, data=None,
+                 built_label: str = "built"):
+    """Engine-Executable als angereicherten Combo-Eintrag hinzufügen.
+
+    Anzeigetext: '<name> · <version> · <built_label> <build_time>' (nur die
+    Teile, die beschafft werden konnten). itemData (UserRole) trägt
+    exe_path bzw. data für die Binär-Auflösung; der volle --version-Text
+    landet als Tooltip. Gibt den Index des neuen Eintrags zurück.
+    """
+    if exe_path:
+        info = get_exe_version_info(exe_path)
+        item_data = str(exe_path)
+    else:
+        info = {"version": None, "build_time": None, "detail": ""}
+        item_data = data
+    combo.addItem(format_exe_item(name, info, built_label=built_label),
+                  item_data)
+    idx = combo.count() - 1
+    if info.get("detail"):
+        try:
+            # Qt.ItemDataRole.ToolTipRole == 3 (stabil seit Qt4) — Role-Wert
+            # direkt verwenden, damit gguf_utils PyQt-frei bleibt.
+            combo.setItemData(idx, info["detail"], 3)
+        except Exception:
+            pass
+    return idx
+
+
+def find_exe_by_name(combo, name: str) -> int:
+    """Index des Combo-Eintrags mit diesem klaren Namen (-1 wenn nicht gefunden).
+
+    Vergleicht über exe_display_name(), damit angereicherte Anzeigetexte noch
+    über den kurzen Namen ('basalt') auffindbar sind — ersetzt findText() für
+    die exe_combo.
+    """
+    if combo is None:
+        return -1
+    try:
+        for i in range(combo.count()):
+            if exe_display_name(combo.itemText(i)) == name:
+                return i
+    except Exception:
+        return -1
+    return -1
+
+
 def get_binary_path(window) -> str | None:
     """Resolve the configured llama-server binary path from the main window.
 
     Returns the full path or None if not available.
     """
     try:
-        exe_name = window.exe_combo.currentText()
+        exe_name = exe_display_name(window.exe_combo.currentText())
         if not exe_name or combo_is_not_found(window.exe_combo):
             return None
         cpp_path = window.llama_cpp_path

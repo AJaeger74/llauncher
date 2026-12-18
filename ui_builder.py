@@ -166,7 +166,7 @@ class AutoFollowTextEdit(QTextEdit):
             scrollbar.setValue(scrollbar.maximum())
 
 
-from gguf_utils import get_cpu_count, combo_is_not_found
+from gguf_utils import get_cpu_count, combo_is_not_found, exe_display_name, find_exe_by_name
 from storage import load_config, apply_preset, load_benchmarks
 from gpu_monitor import GPUMonitor, update_gpu_display
 from float_slider_sync import create_float_slider, create_int_slider
@@ -942,25 +942,25 @@ def setup_timers_and_load(window):
         if selected_exec:
             # Extrahiere nur den Dateinamen aus dem vollen Pfad für den Vergleich
             exe_filename = Path(selected_exec).name
-            idx = window.exe_combo.findText(exe_filename)
+            idx = find_exe_by_name(window.exe_combo, exe_filename)
             if idx >= 0:
                 window.exe_combo.setCurrentIndex(idx)
             else:
                 # Wenn gespeicherte Binary nicht mehr gefunden (z.B. umbenannt), Default setzen
-                exe_index = window.exe_combo.findText("llama-server")
+                exe_index = find_exe_by_name(window.exe_combo, "llama-server")
                 if exe_index >= 0:
                     window.exe_combo.setCurrentIndex(exe_index)
     except Exception as e:
         window.debug_text.append(f"⚠ {_gettext('msg_binary_load_config_failed').format(error=e)}")
     
     # Fallback-Default: llama-server wenn noch nichts ausgewählt wurde
-    if not window.exe_combo.currentText():
-        exe_index = window.exe_combo.findText("llama-server")
+    if not exe_display_name(window.exe_combo.currentText()):
+        exe_index = find_exe_by_name(window.exe_combo, "llama-server")
         if exe_index >= 0:
             window.exe_combo.setCurrentIndex(exe_index)
     
     # Cache-Type K/V Dropdowns nach Startup initialisieren (Signal feuert nicht bei programmatischer Auswahl!)
-    exe_name = window.exe_combo.currentText().strip()
+    exe_name = exe_display_name(window.exe_combo.currentText()).strip()
     if exe_name and not combo_is_not_found(window.exe_combo):
         from gguf_utils import get_binary_path
         exe_full_path = get_binary_path(window)

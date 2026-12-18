@@ -28,6 +28,8 @@ except ImportError:
     def gettext(key):
         return key
 
+from gguf_utils import add_exe_item, exe_display_name
+
 
 LLAMA_JSON_PATH = Path.home() / ".llauncher" / "llama.json"
 
@@ -895,7 +897,8 @@ class ForkManagerDialog(QDialog):
                         print(f"[FORK-DEBUG] Verzeichnis {d}: {len(items)} Einträge", file=sys.stderr)
                         for f in items:
                             if f.is_file() and f.name == "llama-server":
-                                combo.addItem(f.name)
+                                add_exe_item(combo, f.name, exe_path=str(f),
+                                             built_label=gettext("exe_built_label"))
                                 print(f"[FORK-DEBUG] Hinzugefügt: {f.name} aus {d}", file=sys.stderr)
                     except Exception as e:
                         print(f"[FORK-DEBUG] Fehler bei {d}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -903,7 +906,7 @@ class ForkManagerDialog(QDialog):
             # Select build/bin/llama-server (last occurrence = build/bin, not root)
             idx = -1
             for i in range(combo.count() - 1, -1, -1):
-                if combo.itemText(i) == "llama-server":
+                if exe_display_name(combo.itemText(i)) == "llama-server":
                     idx = i
                     break
             print(f"[FORK-DEBUG] Gefundener Index für llama-server: {idx}", file=sys.stderr)
@@ -913,7 +916,7 @@ class ForkManagerDialog(QDialog):
 
             # Update cache-type options for the new binary
             if self.parent() and hasattr(self.parent(), 'update_cache_type_options'):
-                exe_name = combo.currentText()
+                exe_name = exe_display_name(combo.currentText())
                 if exe_name:
                     binary_path = str(Path(self._fork_dir) / "build" / "bin" / exe_name)
                     if not Path(binary_path).exists():
@@ -924,7 +927,7 @@ class ForkManagerDialog(QDialog):
 
             # Save config
             if self.parent() and hasattr(self.parent(), 'exe_combo'):
-                selected = self.parent().exe_combo.currentText()
+                selected = exe_display_name(self.parent().exe_combo.currentText())
                 if selected:
                     exe_full_path = str(Path(self._fork_dir) / "build" / "bin" / selected)
                     if not Path(exe_full_path).exists():

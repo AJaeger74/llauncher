@@ -39,6 +39,7 @@ from fork_manager import (
     GitCloneWorker, GitPullWorker, BuildWorker,
     _ask_question, DARK_THEME, LIGHT_THEME,
 )
+from gguf_utils import find_exe_by_name
 
 try:
     from i18n import I18nManager
@@ -796,7 +797,7 @@ class BasaltManagerDialog(QDialog):
                 combo.blockSignals(True)
                 try:
                     parent.find_executables()
-                    idx = combo.findText("basalt")
+                    idx = find_exe_by_name(combo, "basalt")
                     if idx >= 0:
                         combo.setCurrentIndex(idx)
                 finally:

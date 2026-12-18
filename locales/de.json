@@ -230,6 +230,7 @@
   "placeholder_mmproj": "Optional: mmproj für Vision-Modelle",
   "filter_all_files": "Alle Dateien (*)",
   "exe_not_found": "Inference-Engine nicht gefunden",
+  "exe_built_label": "gebaut",
   "debug_command_line": "Kommandozeile:",
   "status_benchmark_live": "Benchmark (Live) läuft...",
   "macos_no_gpu_telemetry": "Apple Metal · GPU-Messwerte nicht verfügbar",

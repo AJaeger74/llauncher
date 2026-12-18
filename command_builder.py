@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from gguf_utils import get_binary_path
+from gguf_utils import get_binary_path, exe_display_name
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ def is_basalt_model(window) -> bool:
       - der Modellpfad auf eine .basalt-Modelldatei endet.
     """
     try:
-        exe = (window.exe_combo.currentText() or "").strip().lower()
+        exe = exe_display_name(window.exe_combo.currentText() or "").strip().lower()
         if exe == "basalt":
             return True
     except Exception:
@@ -527,7 +527,7 @@ def get_current_args(window) -> list:
     Returns:
         list: Kommandozeilen-Parameter als String-Liste
     """
-    exe_name = window.exe_combo.currentText()
+    exe_name = exe_display_name(window.exe_combo.currentText())
 
     if is_basalt_model(window):
         # Basalt-Engine: `basalt serve MODEL.basalt [--python PY]`.

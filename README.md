@@ -74,6 +74,9 @@ Run test inference and save results:
 ◆ **Model Selection + Path Configuration**
 - llama.cpp directory + executable selection
 - Dropdown with all `.gguf` files from model directory
+- Detected executables are listed with version and build time
+  (`name · version · built <date>`, from `<exe> --version` + file mtime;
+  full `--version` output as tooltip)
 - mmproj path for vision models (saved with presets)
 - GGUF metadata inspection: context length, tensor count, model info via HTTP API
 - Paths saved in `~/.llauncher/config.json`

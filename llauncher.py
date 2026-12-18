@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found
+from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found, exe_display_name, add_exe_item, find_exe_by_name
 from help_parser import parse_cache_type_options
 from storage import (
     load_config, save_config, load_presets, save_presets,
@@ -763,7 +763,7 @@ class llauncher(QMainWindow):
                 
                 # Cache-Type Optionen für das neue Verzeichnis aktualisieren
                 if self.exe_combo.count() > 0:
-                    selected_exe = self.exe_combo.currentText()
+                    selected_exe = exe_display_name(self.exe_combo.currentText())
                     if selected_exe and not combo_is_not_found(self.exe_combo):
                         exe_full_path = Path(self.llama_cpp_path) / selected_exe
                         if not exe_full_path.exists():
@@ -827,15 +827,17 @@ class llauncher(QMainWindow):
                     print(f"[EXE-DEBUG] Keine Leserechte: {search_dir}", file=sys.stderr)
 
         self.exe_combo.clear()
+        built_label = gettext("exe_built_label")
         for name in sorted(executables):
             # Find full path in search order (root, build/, build/bin/)
             for search_dir in [exe_dir, exe_dir / "build", exe_dir / "build" / "bin"]:
                 exe_path = search_dir / name
                 if exe_path.exists():
-                    self.exe_combo.addItem(name, str(exe_path))
+                    add_exe_item(self.exe_combo, name, exe_path=str(exe_path),
+                                 built_label=built_label)
                     break
             else:
-                self.exe_combo.addItem(name)
+                add_exe_item(self.exe_combo, name, built_label=built_label)
         self._add_basalt_executable()
 
     def _add_basalt_executable(self):
@@ -852,16 +854,20 @@ class llauncher(QMainWindow):
             root = ""
         if not root:
             return
-        if self.exe_combo.findText("basalt") >= 0:
+        if find_exe_by_name(self.exe_combo, "basalt") >= 0:
             return
         basalt_bin = Path(root) / "bin" / "basalt"
         if basalt_bin.is_file():
-            self.exe_combo.addItem("basalt", str(basalt_bin))
+            add_exe_item(self.exe_combo, "basalt", exe_path=str(basalt_bin),
+                         built_label=gettext("exe_built_label"))
 
     def on_exe_changed(self, name: str):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal
         if not name or name == "":
             return
+        # Signal traegt den (ggf. angereicherten) Anzeigetext — interne
+        # Logik arbeitet mit dem klaren Namen.
+        name = exe_display_name(name)
         # Guard: Placeholder-Eintrag (keine Engine gefunden) ist keine
         # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config.
         # Der Anzeigetext ist uebersetzt, daher der stable Check ueber den
@@ -2536,7 +2542,7 @@ class llauncher(QMainWindow):
         if runner is None or not runner.isRunning():
             return False
         cmd = getattr(runner, "cmd", "")
-        exe_path = str(Path(self.llama_cpp_path) / self.exe_combo.currentText())
+        exe_path = str(Path(self.llama_cpp_path) / exe_display_name(self.exe_combo.currentText()))
        # Simple check - if the executable part matches we assume it's the same run.
         return exe_path in cmd
     
@@ -2783,7 +2789,7 @@ class llauncher(QMainWindow):
             self.update_cache_type_options(str(exe_full_path))
         elif hasattr(self, 'exe_combo'):
             # Fallback: aktuelles exe_combo für alte Presets ohne selected_exe
-            exe_name = self.exe_combo.currentText().strip()
+            exe_name = exe_display_name(self.exe_combo.currentText()).strip()
             if exe_name and not combo_is_not_found(self.exe_combo):
                 exe_full_path = str(Path(self.llama_cpp_path) / exe_name)
                 self.update_cache_type_options(exe_full_path)
@@ -2813,7 +2819,7 @@ class llauncher(QMainWindow):
             if selected_exec:
                 # Extrahiere nur den Dateinamen aus dem vollen Pfad für den Vergleich
                 exe_filename = Path(selected_exec).name
-                idx = self.exe_combo.findText(exe_filename)
+                idx = find_exe_by_name(self.exe_combo, exe_filename)
                 if idx >= 0:
                     self.exe_combo.setCurrentIndex(idx)
                     # Cache-Type Optionen direkt aktualisieren (Signal vielleicht nicht ausgelöst)

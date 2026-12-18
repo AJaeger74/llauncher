@@ -181,7 +181,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window: llauncher Instanz
         preset: Dict mit Preset-Daten (llama_cpp_path, params, etc.)
     """
-    from gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
+    from gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path, find_exe_by_name
     from basalt_utils import read_model_context_length
 
     # Flag: verhindern dass on_model_selected() den Context-Size Slider überschreibt
@@ -255,7 +255,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     selected_exe = preset.get("selected_exe")
     if selected_exe:
         exe_name = Path(selected_exe).name
-        idx = window.exe_combo.findText(exe_name)
+        idx = find_exe_by_name(window.exe_combo, exe_name)
         if idx >= 0:
             window.exe_combo.blockSignals(True)
             try:
@@ -281,8 +281,8 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # 2. Fallback: selected_exe nicht im Preset ODER Pfad-Auflösung fehlgeschlagen → exe_combo verwenden
     if full_exe is None or not full_exe.exists():
         if hasattr(window, 'exe_combo') and window.exe_combo.count() > 0:
-            from gguf_utils import combo_is_not_found
-            selected_name = window.exe_combo.currentText()
+            from gguf_utils import combo_is_not_found, exe_display_name
+            selected_name = exe_display_name(window.exe_combo.currentText())
             if selected_name and not combo_is_not_found(window.exe_combo):
                 full_exe = Path(window.llama_cpp_path) / selected_name
                 if not full_exe.exists():
