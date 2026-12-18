@@ -365,14 +365,16 @@ Verified on Linux; macOS behavior is untested (documented limitation in
                       # Basalt/llama-server process holds the file open.
 
 ./                      # Project directory
-├── llauncher.py              # Main window (~2712 lines)
+├── llauncher.py              # Main window / orchestrator (~3100 lines)
 ├── ui_builder.py             # Declarative UI construction
 ├── ui_helpers.py             # Text append, formatting utilities
 ├── ui_persistence.py         # Window geometry + splitter state
 ├── command_builder.py        # CLI arg assembly (both engines) + param change signals
 ├── params.py                 # Parameter definitions and types
 ├── gguf_utils.py             # GGUF parsing, CPU detection, model info
+├── vbr_calc.py               # VBR cache VRAM estimation helpers
 ├── basalt_utils.py           # .basalt (BASALTMF) meta parsing, context length
+├── basalt_scan.py            # .basalt integrity scan (structure, SHA-256, template AST)
 ├── storage.py                # JSON I/O for config/presets/benchmarks
 ├── preset_manager.py         # Preset dialogs (save/load/benchmark rating)
 ├── gpu_monitor.py            # GPUMonitor QThread with nvidia-smi polling
@@ -382,6 +384,7 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 ├── status_manager.py         # Status label updates + error handling
 ├── float_slider_sync.py      # DirectClickSlider + Float/Integer Slider Creation
 ├── help_parser.py            # Dynamic parameter extraction from llama-server --help
+├── output_rules.py           # Server-log rules mapped to automatic actions
 ├── fork_manager.py           # Clone/build/switch llama.cpp forks
 ├── basalt_manager.py         # Basalt install/update dialog (clone+build / pull+build)
 ├── settings_dialog.py        # Theme, language, path settings
@@ -389,15 +392,19 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 ├── http_benchmark_thread.py  # HTTP streaming benchmark QThread
 ├── benchmark_manager.py      # Benchmark lifecycle orchestration
 ├── hf_download_dialog.py     # Hugging Face model download dialog
+├── gguf_scan_dialog.py       # Cancellable scan progress dialog (GGUF + .basalt)
 ├── model_inspector.py        # GGUF metadata on model selection
 ├── model_info_fetcher.py     # Running model info via HTTP API
-├── test_vram_calibration.py  # VRAM estimation calibration tests
-├── test_launch_cmds.py       # Launch-Command smoke test (offscreen)
-├── test_basalt_manager.py    # Basalt-Manager-Tests (Zustand, basalt.json, Dialog)
+├── measure_floor.py          # VBR lazy-mode pool floor measurement script
 ├── verify_estimate.py        # Quick VRAM estimate verification script
 ├── i18n.py                   # I18nManager + gettext system
 ├── i18n_util.py              # Language helpers (auto-detect, defaults)
+├── gguf_radar/               # GGUF radar scan package (rules, template AST, verdict)
 ├── locales/                  # Translation JSON files (de.json, en.json)
+├── docs/                     # Reference docs (KV cache sizes, VBR architecture)
+├── examples/                 # Example configs (fork entries)
+├── Start.command             # macOS double-click launcher
+├── test_*.py                 # 19 test modules (offscreen-runnable, repo root)
 └── README.md
 ```
 
@@ -420,7 +427,7 @@ For vision models:
 - **GPU Monitoring**: nvidia-smi (NVIDIA-only)
 - **Process Management**: QThread with multi-signal shutdown (SIGINT→SIGTERM→SIGKILL)
 - **Styling**: Qt Style Sheet (QSS)
-- **Modularized**: ~15300 lines total across 29 modules; `llauncher.py` acts as orchestrator (~2750 lines)
+- **Modularized**: ~17,900 lines across 34 modules plus 19 test files; `llauncher.py` acts as orchestrator (~3,100 lines)
 - **Signal Handling**: Custom `object` type signals to avoid PyQt6 32-bit int truncation on large value emissions (progress sizes)
 - **i18n**: JSON-based translation system with lazy loading and runtime language switching
 - **Chat Templates**: Automatic template formatting per model family to prevent generation collapse during benchmarks

@@ -1,41 +1,56 @@
 #!/usr/bin/env python3
+"""Quick sanity check of the VRAM estimate for a GGUF model.
+
+Usage:
+    python3 verify_estimate.py <model.gguf> [--ctx N] [--actual-cache-gb X]
+
+Prints the KV cache type table, the VBR+VBR estimate for the model, and
+back-solves the VBR bytes-per-value that would match an observed cache size.
+"""
+import sys
+
 from gguf_utils import get_model_info, estimate_vram, KV_CACHE_TYPE_SIZES
 
-model = '/opt/fast/ai/models/llama.cpp/unsloth_Qwen3.6-27B-MTP-GGUF/Qwen3.6-27B-Q6_K.gguf'
-info = get_model_info(model)
 
-print('KV_CACHE_TYPE_SIZES:')
-for k, v in sorted(KV_CACHE_TYPE_SIZES.items()):
-    print(f'  {k}: {v} B/v')
+def main() -> None:
+    args = sys.argv[1:]
+    if not args:
+        sys.exit("usage: verify_estimate.py <model.gguf> [--ctx N] [--actual-cache-gb X]")
+    model = args[0]
 
-print()
-vram = estimate_vram(model_info=info, ngl=-1, ctx_size=262144, np_slots=1,
-                     cache_type_k='vbr', cache_type_v='vbr')
-print(f'VBR+VBR estimate: {vram["total_vram_mb"]/1024:.1f} GB')
-print(f'  model: {vram["model_vram_mb"]/1024:.1f} GB')
-print(f'  cache: {vram["cache_vram_mb"]/1024:.1f} GB')
-print(f'  overhead: {vram["overhead_mb"]/1024:.1f} GB')
-print()
+    ctx = int(args[args.index("--ctx") + 1]) if "--ctx" in args else 262144
+    actual_cache_gb = (
+        float(args[args.index("--actual-cache-gb") + 1])
+        if "--actual-cache-gb" in args
+        else 24.0
+    )
 
-# Actual GPU usage: ~27 GB, model is 3 GB, so cache ~24 GB
-# kv_bpv=16.0 at 41 tokens (F16, no degradation yet)
-# At full context, VBR would degrade. Let's find the right VBR value.
+    info = get_model_info(model)
 
-actual_cache = 24e9  # ~24 GB actual cache
-ctx = 262144
-k_heads = 4
-head_dim = 256
-layers = 65
+    print("KV_CACHE_TYPE_SIZES:")
+    for k, v in sorted(KV_CACHE_TYPE_SIZES.items()):
+        print(f"  {k}: {v} B/v")
+    print()
 
-# cache = 2 * ctx * k_heads * head_dim * vbr_bytes * layers
-vbr_actual = actual_cache / (2 * ctx * k_heads * head_dim * layers)
-print(f'Actual VBR per side needed: {vbr_actual:.3f} B/v')
-print(f'  (from 24 GB actual cache at 262K context)')
-print()
+    vram = estimate_vram(
+        model_info=info, ngl=-1, ctx_size=ctx, np_slots=1,
+        cache_type_k="vbr", cache_type_v="vbr",
+    )
+    print(f"VBR+VBR estimate: {vram['total_vram_mb'] / 1024:.1f} GB")
+    print(f"  model:  {vram['model_vram_mb'] / 1024:.1f} GB")
+    print(f"  cache:  {vram['cache_vram_mb'] / 1024:.1f} GB")
+    print(f"  overhead: {vram['overhead_mb'] / 1024:.1f} GB")
+    print()
 
-# Also check: what if we use overhead=2?
-vram2 = estimate_vram(model_info=info, ngl=-1, ctx_size=262144, np_slots=1,
-                      cache_type_k='vbr', cache_type_v='vbr')
-print(f'With current VBR=0.72, cache={vram["cache_vram_mb"]/1024:.1f} GB')
-# Adjust to match actual
-print(f'  -> need VBR ~{vbr_actual:.2f} instead of 0.72')
+    # Back-solve: scale the default VBR bytes-per-value so the estimated
+    # cache matches the observed one (cache scales linearly with B/v).
+    vbr_default = KV_CACHE_TYPE_SIZES.get("vbr")
+    cache_est_gb = vram["cache_vram_mb"] / 1024
+    if vbr_default and cache_est_gb > 0:
+        scale = actual_cache_gb / cache_est_gb
+        print(f"Observed cache {actual_cache_gb:.1f} GB vs estimate {cache_est_gb:.1f} GB")
+        print(f"  -> VBR ~{vbr_default * scale:.2f} B/v would match (default {vbr_default})")
+
+
+if __name__ == "__main__":
+    main()
