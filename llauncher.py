@@ -677,6 +677,31 @@ class llauncher(QMainWindow):
                 if hasattr(self, 'llama_cpp_path'):
                     self.llama_cpp_path = norm
                     save_config({"llama_cpp_path": norm})
+
+        # exe_combo mit frischer Version-/Build-Zeit neu fuellen und die
+        # adoptierte Engine wieder anwaehlen (signal-blockiert, damit
+        # on_exe_changed waehrend des Loads nicht dazwischenfunkt — Cache-
+        # Typen und Engine-UI werden unten ohnehin gesetzt).
+        try:
+            self.exe_combo.blockSignals(True)
+            try:
+                self.find_executables()
+                is_basalt = bool(model_path) and \
+                    str(model_path).lower().endswith('.basalt')
+                target = "basalt" if is_basalt else "llama-server"
+                idx = find_exe_by_name(self.exe_combo, target)
+                if idx < 0 and self.exe_combo.count() > 0:
+                    idx = 0
+                if idx >= 0:
+                    self.exe_combo.setCurrentIndex(idx)
+            finally:
+                self.exe_combo.blockSignals(False)
+        except Exception as e:
+            try:
+                self.debug_text.append(
+                    f"⚠ exe_combo-Refresh fehlgeschlagen: {e}")
+            except Exception:
+                pass
         
      # Externe Parameter anzeigen (nicht in APP verwaltet) – nur wenn es welche gibt
         if external_args and len(external_args) > 0:
@@ -827,17 +852,15 @@ class llauncher(QMainWindow):
                     print(f"[EXE-DEBUG] Keine Leserechte: {search_dir}", file=sys.stderr)
 
         self.exe_combo.clear()
-        built_label = gettext("exe_built_label")
         for name in sorted(executables):
             # Find full path in search order (root, build/, build/bin/)
             for search_dir in [exe_dir, exe_dir / "build", exe_dir / "build" / "bin"]:
                 exe_path = search_dir / name
                 if exe_path.exists():
-                    add_exe_item(self.exe_combo, name, exe_path=str(exe_path),
-                                 built_label=built_label)
+                    add_exe_item(self.exe_combo, name, exe_path=str(exe_path))
                     break
             else:
-                add_exe_item(self.exe_combo, name, built_label=built_label)
+                add_exe_item(self.exe_combo, name)
         self._add_basalt_executable()
 
     def _add_basalt_executable(self):
@@ -858,8 +881,7 @@ class llauncher(QMainWindow):
             return
         basalt_bin = Path(root) / "bin" / "basalt"
         if basalt_bin.is_file():
-            add_exe_item(self.exe_combo, "basalt", exe_path=str(basalt_bin),
-                         built_label=gettext("exe_built_label"))
+            add_exe_item(self.exe_combo, "basalt", exe_path=str(basalt_bin))
 
     def on_exe_changed(self, name: str):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal

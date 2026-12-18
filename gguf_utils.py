@@ -790,12 +790,34 @@ def exe_display_name(text) -> str:
     return (text or "").split(EXE_INFO_SEP)[0].strip()
 
 
-def format_exe_item(name: str, info: dict, built_label: str = "built") -> str:
+def _default_built_label() -> str:
+    """Standard-Label fuer die Build-Zeit: aus der eingestellten Sprache.
+
+    Laedt i18n lazy (gguf_utils bleibt ohne PyQt/i18n importierbar) und faellt
+    auf das englische 'built' zurueck, wenn keine Uebersetzung verfuegbar ist.
+    So wird die konfigurierte Sprache (de/en/...) auch fuer Aufrufer berueck-
+    sichtigt, die kein built_label durchreichen — Englisch ist der Fallback.
+    """
+    try:
+        from i18n import I18nManager
+        label = I18nManager.get_instance().gettext("exe_built_label")
+        # gettext gibt bei fehlender Übersetzung den Key zurück — dann den
+        # englischen Fallback 'built' verwenden (Englisch ist die Defaultsprache).
+        return label if label and label != "exe_built_label" else "built"
+    except Exception:
+        return "built"
+
+
+def format_exe_item(name: str, info: dict, built_label: str | None = None) -> str:
     """Combo-Item-Text aus Name + Versions-Infos (fehlende Teile entfallen).
 
-    built_label: Wort vor der Build-Zeit — Aufrufer koennen einen
-    uebersetzten Label-String durchreichen (gguf_utils bleibt i18n-frei).
+    built_label: Wort vor der Build-Zeit. None -> per _default_built_label()
+    aus der eingestellten Sprache aufloesen (Fallback 'built'). Aufrufer
+    koennen einen uebersetzten String durchreichen, um die Aufloesung selbst
+    zu steuern (gguf_utils bleibt dadurch i18n-frei importierbar).
     """
+    if built_label is None:
+        built_label = _default_built_label()
     parts = [name]
     if info.get("version"):
         parts.append(info["version"])
@@ -805,7 +827,7 @@ def format_exe_item(name: str, info: dict, built_label: str = "built") -> str:
 
 
 def add_exe_item(combo, name: str, exe_path=None, data=None,
-                 built_label: str = "built"):
+                 built_label: str | None = None):
     """Engine-Executable als angereicherten Combo-Eintrag hinzufügen.
 
     Anzeigetext: '<name> · <version> · <built_label> <build_time>' (nur die

@@ -897,8 +897,7 @@ class ForkManagerDialog(QDialog):
                         print(f"[FORK-DEBUG] Verzeichnis {d}: {len(items)} Einträge", file=sys.stderr)
                         for f in items:
                             if f.is_file() and f.name == "llama-server":
-                                add_exe_item(combo, f.name, exe_path=str(f),
-                                             built_label=gettext("exe_built_label"))
+                                add_exe_item(combo, f.name, exe_path=str(f))
                                 print(f"[FORK-DEBUG] Hinzugefügt: {f.name} aus {d}", file=sys.stderr)
                     except Exception as e:
                         print(f"[FORK-DEBUG] Fehler bei {d}: {type(e).__name__}: {e}", file=sys.stderr)
