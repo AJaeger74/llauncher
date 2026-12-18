@@ -166,7 +166,7 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
         self.process_check_timer.timeout.connect(self.check_existing_process)
         self.process_check_timer.start()
 
-       # Prüfen ob bereits ein llama-server läuft (vom User gestartet)
+        # Prüfen ob bereits ein llama-server läuft (vom User gestartet)
         self.check_existing_process()
 
     def keyPressEvent(self, event):
@@ -291,7 +291,7 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
             return False
         cmd = getattr(runner, "cmd", "")
         exe_path = str(Path(self.llama_cpp_path) / exe_display_name(self.exe_combo.currentText()))
-       # Simple check - if the executable part matches we assume it's the same run.
+        # Simple check - if the executable part matches we assume it's the same run.
         return exe_path in cmd
 
     def _append_text_inline(self, text: str):
