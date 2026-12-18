@@ -184,6 +184,10 @@ def _fake_window():
     win._manage_server_log_tailer = lambda: llmod.llauncher._manage_server_log_tailer(self_t)
     win._stop_server_log_tailer = lambda: llmod.llauncher._stop_server_log_tailer(self_t)
     win._on_server_log_line = lambda line: llmod.llauncher._on_server_log_line(self_t, line)
+    # _on_server_log_line ruft _check_output_rules auf — ohne diese
+    # Verdrahtung crasht der Fake mit AttributeError, sobald der Tailer
+    # eine Zeile durchschickt.
+    win._check_output_rules = lambda line: llmod.llauncher._check_output_rules(self_t, line)
     return win
 
 

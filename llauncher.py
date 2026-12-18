@@ -679,29 +679,11 @@ class llauncher(QMainWindow):
                     save_config({"llama_cpp_path": norm})
 
         # exe_combo mit frischer Version-/Build-Zeit neu fuellen und die
-        # adoptierte Engine wieder anwaehlen (signal-blockiert, damit
-        # on_exe_changed waehrend des Loads nicht dazwischenfunkt — Cache-
-        # Typen und Engine-UI werden unten ohnehin gesetzt).
-        try:
-            self.exe_combo.blockSignals(True)
-            try:
-                self.find_executables()
-                is_basalt = bool(model_path) and \
-                    str(model_path).lower().endswith('.basalt')
-                target = "basalt" if is_basalt else "llama-server"
-                idx = find_exe_by_name(self.exe_combo, target)
-                if idx < 0 and self.exe_combo.count() > 0:
-                    idx = 0
-                if idx >= 0:
-                    self.exe_combo.setCurrentIndex(idx)
-            finally:
-                self.exe_combo.blockSignals(False)
-        except Exception as e:
-            try:
-                self.debug_text.append(
-                    f"⚠ exe_combo-Refresh fehlgeschlagen: {e}")
-            except Exception:
-                pass
+        # adoptierte Engine wieder anwaehlen. Der Helper setzt auch
+        # Cache-Typen + Engine-Panel fuer die resultierende Auswahl.
+        is_basalt = bool(model_path) and \
+            str(model_path).lower().endswith('.basalt')
+        self._refresh_exe_combo("basalt" if is_basalt else "llama-server")
         
      # Externe Parameter anzeigen (nicht in APP verwaltet) – nur wenn es welche gibt
         if external_args and len(external_args) > 0:
@@ -773,6 +755,9 @@ class llauncher(QMainWindow):
                     self.basalt_path = path
                     save_config({"basalt_path": path})
                     self.exe_line.setText(path)
+                    # Detected executables mit dem neuen Basalt-Root
+                    # aktualisieren und die basalt-Engine anwaehlen.
+                    self._refresh_exe_combo("basalt")
                     self.on_param_changed()
             return
         dialog = QFileDialog(self, gettext("dlg_select_llamacpp_dir"), self.llama_cpp_path)
@@ -784,18 +769,10 @@ class llauncher(QMainWindow):
                 self.exe_line.setText(path)
                 self.llama_cpp_path = path
                 save_config({"llama_cpp_path": path})
-                self.find_executables()
-                
-                # Cache-Type Optionen für das neue Verzeichnis aktualisieren
-                if self.exe_combo.count() > 0:
-                    selected_exe = exe_display_name(self.exe_combo.currentText())
-                    if selected_exe and not combo_is_not_found(self.exe_combo):
-                        exe_full_path = Path(self.llama_cpp_path) / selected_exe
-                        if not exe_full_path.exists():
-                            exe_full_path = Path(self.llama_cpp_path) / "build" / selected_exe
-                        if not exe_full_path.exists():
-                            exe_full_path = Path(self.llama_cpp_path) / "build" / "bin" / selected_exe
-                        self.update_cache_type_options(str(exe_full_path))
+                # Detected executables mit dem neuen Verzeichnis
+                # aktualisieren und die llama-server-Engine anwaehlen;
+                # Cache-Typen und Engine-Panel zieht der Helper nach.
+                self._refresh_exe_combo("llama-server")
 
     def browse_model_dir(self):
         dialog = QFileDialog(self, gettext("dlg_select_model_dir"), self.model_directory)
@@ -882,6 +859,55 @@ class llauncher(QMainWindow):
         basalt_bin = Path(root) / "bin" / "basalt"
         if basalt_bin.is_file():
             add_exe_item(self.exe_combo, "basalt", exe_path=str(basalt_bin))
+
+    def _refresh_exe_combo(self, select_engine: "str | None" = None):
+        """Detected-executables-Combo neu fuellen (inkl. Version/Build-Zeit)
+        und optional eine Engine als Auswahl setzen.
+
+        Signale sind blockiert, damit on_exe_changed waehrend des Refreshs
+        nicht dazwischenfunkt; Cache-Typ-Optionen und Engine-Panel werden
+        fuer die resultierende Auswahl danach nachgezogen. select_engine:
+        "basalt" / "llama-server" / None (erste verfuegbare Wahl).
+        """
+        try:
+            self.exe_combo.blockSignals(True)
+            try:
+                self.find_executables()
+                idx = (find_exe_by_name(self.exe_combo, select_engine)
+                       if select_engine else -1)
+                if idx < 0 and self.exe_combo.count() > 0:
+                    idx = 0
+                if idx >= 0:
+                    self.exe_combo.setCurrentIndex(idx)
+            finally:
+                self.exe_combo.blockSignals(False)
+        except Exception as e:
+            try:
+                self.debug_text.append(f"⚠ exe_combo-Refresh fehlgeschlagen: {e}")
+            except Exception:
+                pass
+        # Cache-Typen + Engine-UI fuer die resultierende Auswahl nachziehen,
+        # da blockSignals on_exe_changed unterdrueckt hat.
+        self._sync_exe_dependent_ui()
+
+    def _sync_exe_dependent_ui(self):
+        """Cache-Typ-Optionen + Engine-Panel fuer das aktuell gewaehlte
+        Executable aktualisieren (Pfad kommt aus dem Combo-itemData)."""
+        try:
+            if (self.exe_combo.count() > 0
+                    and not combo_is_not_found(self.exe_combo)):
+                exe_path = self.exe_combo.itemData(
+                    self.exe_combo.currentIndex(),
+                    role=Qt.ItemDataRole.UserRole)
+                if exe_path and Path(exe_path).is_file():
+                    self.update_cache_type_options(str(exe_path))
+        except Exception:
+            pass
+        try:
+            from command_builder import update_engine_param_ui
+            update_engine_param_ui(self)
+        except Exception:
+            pass
 
     def on_exe_changed(self, name: str):
         # Guard: Signal kann mit leerem String feuern beim ersten Mal
