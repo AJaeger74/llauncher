@@ -334,6 +334,26 @@ def get_basalt_model_directory(parent=None, ask: bool = True):
 # Dialog
 # ---------------------------------------------------------------------------
 
+def target_dir_writable(target_dir) -> bool:
+    """True, wenn auf target_dir geschrieben werden kann — oder es dort
+    angelegt werden kann (naechster vorhandener Vorfahre wird geprueft).
+
+    Basis fuer die Fruehpruefung in _run_action: ohne Schreibrechte
+    scheitern Clone/Build sonst erst spaeter mit kryptischer Meldung.
+    """
+    try:
+        d = Path(target_dir)
+        if d.exists():
+            return os.access(d, os.W_OK) and os.access(d, os.X_OK)
+        # noch nicht vorhanden: naechsten vorhandenen Vorfahren finden
+        probe = d
+        while probe != probe.parent and not probe.exists():
+            probe = probe.parent
+        return os.access(probe, os.W_OK) and os.access(probe, os.X_OK)
+    except OSError:
+        return False
+
+
 class BasaltManagerDialog(QDialog):
     """Dialog zum Klonen+Bauen bzw. Aktualisieren einer Basalt-Installation."""
 
@@ -531,6 +551,14 @@ class BasaltManagerDialog(QDialog):
                                 gettext("msg_no_url_entered"))
             return
 
+        # Schreibrechte auf das Zielverzeichnis pruefen, bevor ein Worker
+        # startet — sonst scheitert Clone/Build erst spaeter mit kryptischer
+        # Fehlermeldung aus git/cmake.
+        if not target_dir_writable(self.target_dir):
+            QMessageBox.warning(self, gettext("basalt_result_title"),
+                                gettext("msg_basalt_no_write_permission").format(path=self.target_dir))
+            return
+
         # (ggf. geänderte) URL persistieren
         save_basalt_config(repo=url)
 
@@ -555,7 +583,8 @@ class BasaltManagerDialog(QDialog):
         try:
             self.target_dir.parent.mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            QMessageBox.critical(self, gettext("basalt_result_title"), str(e))
+            QMessageBox.critical(self, gettext("basalt_result_title"),
+                                 gettext("msg_basalt_mkdir_failed").format(path=self.target_dir, error=e))
             self._update_state()
             return
         self.clone_thread = GitCloneWorker(url, str(self.target_dir))

@@ -36,6 +36,7 @@ from ui.basalt_manager import (
     migrate_build_command,
     parse_basalt_version,
     save_basalt_config,
+    target_dir_writable,
 )
 from ui.hf_download_dialog import HfDownloadDialog
 
@@ -84,6 +85,29 @@ class DetectStateTests(unittest.TestCase):
         target = _tmpdir() / 'datei'
         target.write_text('x')
         self.assertEqual(detect_basalt_state(target), 'blocked')
+
+
+class TargetWritableTests(unittest.TestCase):
+    """target_dir_writable: Schreibrechte-Fruehpruefung fuer das Zielverzeichnis."""
+
+    def test_writable_dir_returns_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(target_dir_writable(d))
+
+    def test_nonwritable_dir_returns_false(self):
+        with patch("os.access", return_value=False):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertFalse(target_dir_writable(d))
+
+    def test_missing_dir_under_writable_parent_returns_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            # tiefer Pfad, Eltern fehlen -> naechster vorhandener Vorfahre (d)
+            self.assertTrue(target_dir_writable(Path(d) / "a" / "b" / "c"))
+
+    def test_missing_dir_under_nonwritable_parent_returns_false(self):
+        with patch("os.access", return_value=False):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertFalse(target_dir_writable(Path(d) / "a" / "b"))
 
 
 class BasaltJsonTests(unittest.TestCase):

@@ -294,6 +294,8 @@
   "btn_basalt_update_build": "Update & build",
   "msg_basalt_cloning": " Cloning Basalt from {url} to {path} ...",
   "msg_basalt_clone_complete": "Basalt cloned to {path}",
+  "msg_basalt_no_write_permission": "No write access to the target directory {path}. Please set write permissions (e.g. chmod/chown) or choose a different directory.",
+  "msg_basalt_mkdir_failed": "Could not create the target directory {path}: {error}",
   "msg_basalt_pull_failed": "Pull failed (exit {code}).",
   "msg_basalt_set_path": "Adopt this Basalt installation as the active Basalt directory (basalt_path)?",
   "msg_basalt_basalt_path_set": "basalt_path set: {path}",
