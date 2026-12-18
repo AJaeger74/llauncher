@@ -78,10 +78,11 @@ class BasaltProcessTests(unittest.TestCase):
         process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
         with patch('process_runner.find_llama_processes', return_value=[101]), \
                 patch('process_runner.psutil.Process', return_value=process):
-            params, model, exe, found = read_running_llama_args()
+            params, model, exe, engine_bin, found = read_running_llama_args()
         self.assertTrue(found)
         self.assertEqual(model, MODEL_PATH)
         self.assertEqual(exe, f'{BASALT_ROOT}/.venv/bin/python3')
+        self.assertEqual(engine_bin, f'{BASALT_ROOT}/bin/basalt')
         self.assertNotIn('--engine-bin', params)
         self.assertNotIn('-m', params)
         self.assertEqual(params['--port'], '8080')
@@ -97,6 +98,48 @@ class BasaltProcessTests(unittest.TestCase):
         root = _find_basalt_root(None, f'{BASALT_ROOT}/.venv/bin/python3')
         self.assertEqual(root, BASALT_ROOT)
         self.assertIsNone(_find_basalt_root('/nowhere/X.basalt', '/nowhere/python3'))
+
+    def test_find_basalt_root_engine_bin_priority(self):
+        """engine-bin hat Vorrang vor Modellpfad und venv-python; ist nichts
+        auf der Platte verifizierbar, greift die strukturelle Ableitung."""
+        # Existierendes Binary -> Verifikation ueber <root>/bin/basalt
+        root = _find_basalt_root('/pool/models/X.basalt', '/usr/bin/python3',
+                                 engine_bin=f'{BASALT_ROOT}/bin/basalt')
+        self.assertEqual(root, BASALT_ROOT)
+        # Nichts auf der Platten -> struktureller Fallback <root>/bin/basalt -> <root>
+        root = _find_basalt_root('/pool/models/X.basalt', '/usr/bin/python3',
+                                 engine_bin='/srv/basalt/bin/basalt')
+        self.assertEqual(root, '/srv/basalt')
+
+    def test_basalt_root_prefers_running_server_over_model_pool(self):
+        """Regression: Das Modell liegt in einem shared pool einer ANDEREN
+        Basalt-Installation als der laufende Server. Die Root muss aus dem
+        Server (engine-bin/venv) kommen, nicht aus dem Modellpfad."""
+        from process_runner import read_and_apply_running_args
+        pool_root = _make_fake_basalt_install()  # zweite Installation: Modell-Pool
+        pool_model = f'{pool_root}/models/Shared-Pack.basalt'
+        cmdline = [
+            f'{BASALT_ROOT}/.venv/bin/python3', '-m', 'serve.server',
+            '--engine-bin', f'{BASALT_ROOT}/bin/basalt',
+            '--model', pool_model,
+            '--port', '8080',
+        ]
+        process = Mock()
+        process.cmdline.return_value = cmdline
+        # Realistisch: process.exe() lost den venv-Symlink zum System-Python auf
+        process.exe.return_value = '/usr/bin/python3'
+        window = Mock()
+        window.PARAM_DEFINITIONS = {}
+        window.basalt_path = None
+        window.model_combo.count.return_value = 0
+        with patch('process_runner.find_llama_processes', return_value=[101]), \
+                patch('process_runner.psutil.Process', return_value=process), \
+                patch('float_slider_sync.sync_max_tokens_limit'):
+            external, model, exe, found = read_and_apply_running_args(window)
+        self.assertTrue(found)
+        self.assertEqual(model, pool_model)
+        # Root = laufende Installation, NICHT der Modell-Pool
+        self.assertEqual(window.basalt_path, BASALT_ROOT)
 
     def test_applies_basalt_args_without_touching_llama_cpp_path(self):
         """read_and_apply_running_args setzt bei .basalt basalt_path und

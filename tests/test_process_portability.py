@@ -76,10 +76,11 @@ class ProcessPortabilityTests(unittest.TestCase):
         process.exe.return_value = '/opt/homebrew/bin/llama-server'
         with patch('process_runner.find_llama_processes', return_value=[11]), \
                 patch('process_runner.psutil.Process', return_value=process):
-            params, model, exe, found = read_running_llama_args()
+            params, model, exe, engine_bin, found = read_running_llama_args()
         self.assertTrue(found)
         self.assertEqual(model, 'a b.gguf')
         self.assertEqual(exe, '/opt/homebrew/bin/llama-server')
+        self.assertIsNone(engine_bin)
         self.assertEqual(params['-ngl'], '-1')
 
     def test_denied_process_enumeration_is_safe(self):
