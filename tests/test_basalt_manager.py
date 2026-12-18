@@ -305,6 +305,11 @@ class DialogSmokeTests(unittest.TestCase):
         self.assertEqual(self.dlg.state, 'blocked')
         self.assertTrue(self.dlg.action_btn.isEnabled())
 
+    def test_button_label_is_start(self):
+        target = _tmpdir() / 'x'
+        self.dlg.dir_path_edit.setText(str(target))
+        self.assertEqual(self.dlg.action_btn.text(), "Start")
+
     def test_url_change_is_persisted_on_action(self):
         # _run_action speichert die URL nach basalt.json, bevor geklont wird;
         # hier nur der Pfad bis zum Speichern pruefen (kein echter Clone).

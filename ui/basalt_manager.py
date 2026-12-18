@@ -429,7 +429,7 @@ class BasaltManagerDialog(QDialog):
 
         # --- Aktions-Buttons ---
         btn_layout = QHBoxLayout()
-        self.action_btn = QPushButton(gettext("btn_basalt_clone_build"))
+        self.action_btn = QPushButton(gettext("btn_basalt_start"))
         self.action_btn.setEnabled(False)
         cancel_btn = QPushButton(gettext("btn_cancel"))
         self.action_btn.clicked.connect(self._run_action)
@@ -498,7 +498,7 @@ class BasaltManagerDialog(QDialog):
             self.state = None
             self.status_label.setText("")
             self.action_btn.setEnabled(False)
-            self.action_btn.setText(gettext("btn_basalt_clone_build"))
+            self.action_btn.setText(gettext("btn_basalt_start"))
             return
 
         self.state = detect_basalt_state(self.target_dir)
@@ -525,10 +525,7 @@ class BasaltManagerDialog(QDialog):
         # Button fuer alle Zustaende aktiv lassen — auch no_git/blocked
         # sollen beim Klick eine Rueckmeldung geben (kein stilles Disable).
         self.action_btn.setEnabled(True)
-        if self.state == "update":
-            self.action_btn.setText(gettext("btn_basalt_update_build"))
-        else:
-            self.action_btn.setText(gettext("btn_basalt_clone_build"))
+        self.action_btn.setText(gettext("btn_basalt_start"))
 
     def _dump_to_debug(self, message: str):
         parent = self.parent()

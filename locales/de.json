@@ -292,6 +292,7 @@
   "msg_basalt_state_blocked": "Verzeichnis existiert und ist weder leer noch ein Basalt-Git-Repo — es wird nichts verändert.",
   "btn_basalt_clone_build": "Klonen & Bauen",
   "btn_basalt_update_build": "Aktualisieren & Bauen",
+  "btn_basalt_start": "Start",
   "msg_basalt_cloning": " Klone Basalt aus {url} nach {path} ...",
   "msg_basalt_clone_complete": "Basalt geklont nach {path}",
   "msg_basalt_no_write_permission": "Kein Schreibzugriff auf das Zielverzeichnis {path}. Bitte Schreibrechte setzen (z. B. chmod/chown) oder ein anderes Verzeichnis wählen.",
