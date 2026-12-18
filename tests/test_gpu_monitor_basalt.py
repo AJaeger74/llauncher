@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-from gpu_monitor import GPUMonitor  # noqa: E402
+from runtime.gpu_monitor import GPUMonitor  # noqa: E402
 
 
 class FakeEdit:
@@ -220,7 +220,7 @@ class TestSchemaSniffing(unittest.TestCase):
 
     def _query_with_payload(self, payload, window=None):
         from unittest.mock import patch, Mock
-        import gpu_monitor as gm
+        from runtime import gpu_monitor as gm
         fake = Mock()
         fake.returncode = 0
         fake.stdout = json.dumps(payload)

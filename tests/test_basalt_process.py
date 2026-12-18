@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import psutil
-from process_runner import find_llama_processes, read_running_llama_args, _find_basalt_root
+from runtime.process_runner import find_llama_processes, read_running_llama_args, _find_basalt_root
 
 def _make_fake_basalt_install():
     """Fake-Installation im tmp-Verzeichnis: <root>/bin/basalt, models/,
@@ -66,7 +66,7 @@ class BasaltProcessTests(unittest.TestCase):
             _proc(103, 'zsh', ['zsh', '-c', 'python3 -m serve.server --model x.basalt']),
             _proc(104, 'llama-server', ['/opt/bin/llama-server', '-m', 'a.gguf']),
         ]
-        with patch('process_runner.psutil.process_iter', return_value=processes):
+        with patch('runtime.process_runner.psutil.process_iter', return_value=processes):
             self.assertEqual(find_llama_processes(), [101, 104])
 
     def test_parses_basalt_server_argv(self):
@@ -76,8 +76,8 @@ class BasaltProcessTests(unittest.TestCase):
         process = Mock()
         process.cmdline.return_value = SERVER_CMDLINE
         process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
-        with patch('process_runner.find_llama_processes', return_value=[101]), \
-                patch('process_runner.psutil.Process', return_value=process):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[101]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process):
             params, model, exe, engine_bin, found = read_running_llama_args()
         self.assertTrue(found)
         self.assertEqual(model, MODEL_PATH)
@@ -115,7 +115,7 @@ class BasaltProcessTests(unittest.TestCase):
         """Regression: Das Modell liegt in einem shared pool einer ANDEREN
         Basalt-Installation als der laufende Server. Die Root muss aus dem
         Server (engine-bin/venv) kommen, nicht aus dem Modellpfad."""
-        from process_runner import read_and_apply_running_args
+        from runtime.process_runner import read_and_apply_running_args
         pool_root = _make_fake_basalt_install()  # zweite Installation: Modell-Pool
         pool_model = f'{pool_root}/models/Shared-Pack.basalt'
         cmdline = [
@@ -132,9 +132,9 @@ class BasaltProcessTests(unittest.TestCase):
         window.PARAM_DEFINITIONS = {}
         window.basalt_path = None
         window.model_combo.count.return_value = 0
-        with patch('process_runner.find_llama_processes', return_value=[101]), \
-                patch('process_runner.psutil.Process', return_value=process), \
-                patch('float_slider_sync.sync_max_tokens_limit'):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[101]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process), \
+                patch('ui.float_slider_sync.sync_max_tokens_limit'):
             external, model, exe, found = read_and_apply_running_args(window)
         self.assertTrue(found)
         self.assertEqual(model, pool_model)
@@ -144,7 +144,7 @@ class BasaltProcessTests(unittest.TestCase):
     def test_applies_basalt_args_without_touching_llama_cpp_path(self):
         """read_and_apply_running_args setzt bei .basalt basalt_path und
         lässt exe_line/llama_cpp_path unangetastet."""
-        from process_runner import read_and_apply_running_args
+        from runtime.process_runner import read_and_apply_running_args
         process = Mock()
         process.cmdline.return_value = SERVER_CMDLINE
         process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
@@ -152,9 +152,9 @@ class BasaltProcessTests(unittest.TestCase):
         window.PARAM_DEFINITIONS = {}
         window.basalt_path = None
         window.model_combo.count.return_value = 0
-        with patch('process_runner.find_llama_processes', return_value=[101]), \
-                patch('process_runner.psutil.Process', return_value=process), \
-                patch('float_slider_sync.sync_max_tokens_limit'):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[101]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process), \
+                patch('ui.float_slider_sync.sync_max_tokens_limit'):
             external, model, exe, found = read_and_apply_running_args(window)
         self.assertTrue(found)
         self.assertEqual(window.basalt_path, BASALT_ROOT)
@@ -169,7 +169,7 @@ class BasaltProcessTests(unittest.TestCase):
     def test_basalt_max_context_goes_to_slider(self):
         """--max-context eines laufenden Basalt-Servers wird in den
         Context-Size-Slider geschrieben (nicht ins Custom-Commands-Feld)."""
-        from process_runner import read_and_apply_running_args
+        from runtime.process_runner import read_and_apply_running_args
 
         class FakeSlider:
             def __init__(self):
@@ -213,9 +213,9 @@ class BasaltProcessTests(unittest.TestCase):
         process = Mock()
         process.cmdline.return_value = SERVER_CMDLINE
         process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
-        with patch('process_runner.find_llama_processes', return_value=[101]), \
-                patch('process_runner.psutil.Process', return_value=process), \
-                patch('float_slider_sync.sync_max_tokens_limit'):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[101]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process), \
+                patch('ui.float_slider_sync.sync_max_tokens_limit'):
             external, model, exe, found = read_and_apply_running_args(window)
         self.assertTrue(found)
         self.assertEqual(slider.value(), 262144)
@@ -227,7 +227,7 @@ class BasaltProcessTests(unittest.TestCase):
         """Ein laufender Basalt-Server traegt seinen --max-running-Wert —
         der wird in den Max-Running-Slider geschrieben (nicht ins
         Custom-Commands-Feld)."""
-        from process_runner import read_and_apply_running_args
+        from runtime.process_runner import read_and_apply_running_args
 
         class FakeSlider:
             def __init__(self):
@@ -249,9 +249,9 @@ class BasaltProcessTests(unittest.TestCase):
         process = Mock()
         process.cmdline.return_value = cmdline
         process.exe.return_value = f'{BASALT_ROOT}/.venv/bin/python3'
-        with patch('process_runner.find_llama_processes', return_value=[101]), \
-                patch('process_runner.psutil.Process', return_value=process), \
-                patch('float_slider_sync.sync_max_tokens_limit'):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[101]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process), \
+                patch('ui.float_slider_sync.sync_max_tokens_limit'):
             external, model, exe, found = read_and_apply_running_args(window)
         self.assertTrue(found)
         self.assertEqual(slider.value(), 3)

@@ -43,7 +43,7 @@ def _app():
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
-    from i18n import I18nManager
+    from core.i18n import I18nManager
     mgr = I18nManager.get_instance()
     if "en" not in mgr.translations:
         mgr.load_language("en")
@@ -78,7 +78,7 @@ def _make_config(home: Path, scan_on_download: bool) -> None:
 def test_worker_scan_local_fixtures():
     app = _app()
     from PyQt6.QtGui import QGuiApplication
-    from gguf_scan_dialog import GgufScanResultDialog, GgufScanWorker
+    from ui.gguf_scan_dialog import GgufScanResultDialog, GgufScanWorker
     from gguf_radar.cdr import build_test_gguf
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -118,7 +118,7 @@ def test_worker_scan_local_fixtures():
 
 def test_result_dialog_single_suspicious():
     app = _app()
-    from gguf_scan_dialog import GgufScanResultDialog, GgufScanWorker
+    from ui.gguf_scan_dialog import GgufScanResultDialog, GgufScanWorker
     from gguf_radar.cdr import build_test_gguf
 
     override_template = (
@@ -157,7 +157,7 @@ def test_download_dialog_scan_flow():
         model = build_test_gguf(tmp / "model.gguf", chat_template=CLEAN_TEMPLATE)
 
         with patch.object(Path, "home", return_value=tmp):
-            from hf_download_dialog import HfDownloadDialog, _scan_on_download_enabled
+            from ui.hf_download_dialog import HfDownloadDialog, _scan_on_download_enabled
 
             assert _scan_on_download_enabled() is True
             dlg = HfDownloadDialog()
@@ -202,7 +202,7 @@ def test_scan_disabled_by_config():
         model = build_test_gguf(tmp / "model.gguf", chat_template=CLEAN_TEMPLATE)
 
         with patch.object(Path, "home", return_value=tmp):
-            from hf_download_dialog import HfDownloadDialog, _scan_on_download_enabled
+            from ui.hf_download_dialog import HfDownloadDialog, _scan_on_download_enabled
 
             assert _scan_on_download_enabled() is False
             dlg = HfDownloadDialog()
@@ -217,7 +217,7 @@ def test_real_local_model():
         print(f"SKIP test_real_local_model ({REAL_LOCAL_MODEL} fehlt)")
         return
     app = _app()
-    from gguf_scan_dialog import GgufScanWorker
+    from ui.gguf_scan_dialog import GgufScanWorker
     from gguf_radar import scan_local_gguf
 
     # Direkt-Scan

@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
 FAILURES = []
@@ -49,7 +49,7 @@ def main():
             patch.object(Path, 'home', return_value=Path(tmp)):
         from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QApplication, QPushButton
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
         from llauncher import llauncher
 

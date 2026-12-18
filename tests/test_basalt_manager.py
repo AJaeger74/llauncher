@@ -23,8 +23,8 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-import basalt_manager
-from basalt_manager import (
+from ui import basalt_manager
+from ui.basalt_manager import (
     DEFAULT_BASALT_BUILD,
     DEFAULT_BASALT_REPO,
     BasaltManagerDialog,
@@ -37,7 +37,7 @@ from basalt_manager import (
     parse_basalt_version,
     save_basalt_config,
 )
-from hf_download_dialog import HfDownloadDialog
+from ui.hf_download_dialog import HfDownloadDialog
 
 
 def _tmpdir(prefix='llauncher-basalt-mgr-'):
@@ -242,7 +242,7 @@ class DialogSmokeTests(unittest.TestCase):
         self._home_patch = patch.object(Path, 'home', return_value=self.home)
         self._home_patch.start()
         self.addCleanup(self._home_patch.stop)
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
         self.dlg = BasaltManagerDialog(parent=None)
         self.addCleanup(self.dlg.close)
@@ -328,7 +328,7 @@ class _HomePatchMixin:
         self._home_patch = patch.object(Path, 'home', return_value=self.home)
         self._home_patch.start()
         self.addCleanup(self._home_patch.stop)
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
 
     def _write_config(self, **updates):
@@ -538,7 +538,7 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
     # --- Download-Bestaetigung mit Statistik ---
 
     def test_format_duration(self):
-        from hf_download_dialog import _format_duration
+        from ui.hf_download_dialog import _format_duration
         self.assertEqual(_format_duration(12.34), '12.3 s')
         self.assertEqual(_format_duration(59.9), '59.9 s')
         self.assertEqual(_format_duration(125), '2 min 5 s')
@@ -559,7 +559,7 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
         self.assertEqual(self.dlg._stats_line(None), '')
 
     def test_download_finished_shows_stats_and_closes(self):
-        import hf_download_dialog as hfd
+        from ui import hf_download_dialog as hfd
         stats = {
             'duration': 65.0,
             'bytes': 10 * 1024 * 1024,
@@ -580,7 +580,7 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
         reject.assert_called_once()
 
     def test_batch_finished_shows_stats_and_closes(self):
-        import hf_download_dialog as hfd
+        from ui import hf_download_dialog as hfd
         stats = {
             'duration': 300.0,
             'bytes': 100 * 1024 * 1024,
@@ -600,7 +600,7 @@ class HfBasaltDownloadTests(_HomePatchMixin, unittest.TestCase):
         reject.assert_called_once()
 
     def test_download_finished_without_stats_keeps_message(self):
-        import hf_download_dialog as hfd
+        from ui import hf_download_dialog as hfd
         self.dlg.worker = _FakeWorker(None)
         captured = []
         with patch.object(hfd.QMessageBox, 'information',
@@ -626,7 +626,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         super().setUp()
         # storage-Konstanten sind Import-Zeit gebunden — pro Test aufs
         # gepatchte Home umbinden (config.json des Tests).
-        import storage
+        from core import storage
         storage.CONFIG_DIR = self.home / '.llauncher'
         storage.CONFIG_FILE = storage.CONFIG_DIR / 'config.json'
 
@@ -653,7 +653,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         (self.install / 'bin' / 'basalt').chmod(0o755)
         self.basalt_bin = str(self.install / 'bin' / 'basalt')
 
-        from basalt_manager import BasaltManagerDialog
+        from ui.basalt_manager import BasaltManagerDialog
         self.dlg = BasaltManagerDialog(parent=self.window)
         self.addCleanup(self.dlg.close)
         self.dlg.target_dir = self.install
@@ -686,7 +686,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
 
     def test_find_executables_includes_basalt(self):
         from PyQt6.QtCore import Qt
-        from gguf_utils import find_exe_by_name
+        from engines.gguf_utils import find_exe_by_name
         self.window.basalt_path = str(self.install)
         self.window.find_executables()
         idx = find_exe_by_name(self.window.exe_combo, 'basalt')
@@ -718,13 +718,13 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
 
     def test_switch_selects_basalt_in_combo(self):
-        from gguf_utils import exe_display_name
+        from engines.gguf_utils import exe_display_name
         self.dlg._switch_to_basalt()
         self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
                          'basalt', self._combo_texts())
 
     def test_switch_switches_panel_to_basalt_mode(self):
-        from command_builder import is_basalt_model
+        from engines.command_builder import is_basalt_model
         self.dlg._switch_to_basalt()
         self.app.processEvents()
         self.assertTrue(is_basalt_model(self.window))
@@ -741,7 +741,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertTrue(rows['-c']['label'].isVisible())
 
     def test_switch_via_question_yes(self):
-        from gguf_utils import exe_display_name
+        from engines.gguf_utils import exe_display_name
         with patch.object(basalt_manager, '_ask_question', return_value=True):
             self.dlg._ask_set_path()
         self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
@@ -764,8 +764,8 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertFalse(self.window.exe_combo.signalsBlocked())
 
     def test_manual_exe_change_fires_on_exe_changed(self):
-        from command_builder import is_basalt_model
-        from gguf_utils import find_exe_by_name
+        from engines.command_builder import is_basalt_model
+        from engines.gguf_utils import find_exe_by_name
         self.window.basalt_path = str(self.install)
         self.window.find_executables()
         # Manuelle Auswahl (wie ein User-Klick in der Combo)
@@ -783,7 +783,7 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
     def test_placeholder_selection_does_not_save_config(self):
         # Der Placeholder-Eintrag ist keine echte Auswahl — kein Config-Save.
         # Der Eintrag traegt den stabilen Marker (Anzeigetext ist uebersetzt).
-        from gguf_utils import EXE_NOT_FOUND
+        from engines.gguf_utils import EXE_NOT_FOUND
         self.window.on_exe_changed(EXE_NOT_FOUND)
         cfg_path = self.home / '.llauncher' / 'config.json'
         if cfg_path.exists():

@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
 FAILURES = []
@@ -44,10 +44,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='llauncher-panel-') as tmp, \
             patch.object(Path, 'home', return_value=Path(tmp)):
         from PyQt6.QtWidgets import QApplication
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
         from llauncher import llauncher
-        from command_builder import (get_full_args, update_engine_param_ui,
+        from engines.command_builder import (get_full_args, update_engine_param_ui,
                                      BASELT_HIDDEN_PARAMS, BASELT_PARAM_LABELS)
 
         tmpdir = Path(tmp)
@@ -272,7 +272,7 @@ def main():
             #    Directory-Feld zeigt den Root; llama_cpp_path bleibt
             #    unangetastet (Basalt-Presets tragen keinen llama_cpp_path)
             llama_path_before = window.llama_cpp_path
-            from storage import apply_preset
+            from core.storage import apply_preset
             window.basalt_path = None
             apply_preset(window, {
                 "name": "E2E Basalt",

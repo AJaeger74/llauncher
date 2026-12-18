@@ -18,8 +18,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import psutil
-from process_runner import ProcessRunner, find_llama_processes, read_running_llama_args
-from process_inspector import check_existing_process, get_running_server_command
+from runtime.process_runner import ProcessRunner, find_llama_processes, read_running_llama_args
+from runtime.process_inspector import check_existing_process, get_running_server_command
 
 
 class ProcessPortabilityTests(unittest.TestCase):
@@ -54,12 +54,12 @@ class ProcessPortabilityTests(unittest.TestCase):
     def test_denied_or_unconfirmed_stop_is_failure(self):
         process = Mock()
         process.send_signal.side_effect = psutil.AccessDenied(123)
-        with patch('process_runner.psutil.Process', return_value=process):
+        with patch('runtime.process_runner.psutil.Process', return_value=process):
             self.assertFalse(ProcessRunner.terminate_by_pid(123, 0.1))
         process.send_signal.side_effect = None
         process.is_running.return_value = True
         process.status.return_value = psutil.STATUS_RUNNING
-        with patch('process_runner.psutil.Process', return_value=process):
+        with patch('runtime.process_runner.psutil.Process', return_value=process):
             self.assertFalse(ProcessRunner.terminate_by_pid(123, 0.1))
         self.assertEqual(process.send_signal.call_args.args, (signal.SIGKILL,))
 
@@ -69,13 +69,13 @@ class ProcessPortabilityTests(unittest.TestCase):
                          (11, 'llama-server', ['/opt/homebrew/bin/llama-server', '-m', 'a b.gguf']),
                          (12, 'zsh', ['zsh', '-c', 'llama-server -m a.gguf']),
                      )]
-        with patch('process_runner.psutil.process_iter', return_value=processes):
+        with patch('runtime.process_runner.psutil.process_iter', return_value=processes):
             self.assertEqual(find_llama_processes(), [11])
         process = Mock()
         process.cmdline.return_value = ['/opt/homebrew/bin/llama-server', '-m', 'a b.gguf', '-ngl', '-1']
         process.exe.return_value = '/opt/homebrew/bin/llama-server'
-        with patch('process_runner.find_llama_processes', return_value=[11]), \
-                patch('process_runner.psutil.Process', return_value=process):
+        with patch('runtime.process_runner.find_llama_processes', return_value=[11]), \
+                patch('runtime.process_runner.psutil.Process', return_value=process):
             params, model, exe, engine_bin, found = read_running_llama_args()
         self.assertTrue(found)
         self.assertEqual(model, 'a b.gguf')
@@ -84,13 +84,13 @@ class ProcessPortabilityTests(unittest.TestCase):
         self.assertEqual(params['-ngl'], '-1')
 
     def test_denied_process_enumeration_is_safe(self):
-        with patch('process_runner.psutil.process_iter', side_effect=PermissionError('sysctl denied')):
+        with patch('runtime.process_runner.psutil.process_iter', side_effect=PermissionError('sysctl denied')):
             self.assertEqual(find_llama_processes(), [])
 
     def test_own_runner_is_not_adopted_as_external(self):
         window = SimpleNamespace(runner=Mock(), external_runner_pid=123, external_runner_args=['old'])
         window.runner.isRunning.return_value = True
-        with patch('process_inspector.find_llama_processes') as discover:
+        with patch('runtime.process_inspector.find_llama_processes') as discover:
             check_existing_process(window)
         discover.assert_not_called()
         self.assertIsNone(window.external_runner_pid)

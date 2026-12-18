@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from output_rules import OUTPUT_RULES, match_output_rule
+from runtime.output_rules import OUTPUT_RULES, match_output_rule
 
 
 class TestOutputRules(unittest.TestCase):
@@ -59,7 +59,7 @@ class TestWindowWiring(unittest.TestCase):
 
     def test_window_has_rule_methods_and_guard(self):
         from PyQt6.QtWidgets import QApplication
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
         from llauncher import llauncher
 

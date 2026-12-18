@@ -365,40 +365,53 @@ Verified on Linux; macOS behavior is untested (documented limitation in
                       # Basalt/llama-server process holds the file open.
 
 ./                      # Project directory
-├── llauncher.py              # Main window / orchestrator (~3100 lines)
-├── ui_builder.py             # Declarative UI construction
-├── ui_helpers.py             # Text append, formatting utilities
-├── ui_persistence.py         # Window geometry + splitter state
-├── command_builder.py        # CLI arg assembly (both engines) + param change signals
-├── params.py                 # Parameter definitions and types
-├── gguf_utils.py             # GGUF parsing, CPU detection, model info
-├── vbr_calc.py               # VBR cache VRAM estimation helpers
-├── basalt_utils.py           # .basalt (BASALTMF) meta parsing, context length
-├── basalt_scan.py            # .basalt integrity scan (structure, SHA-256, template AST)
-├── storage.py                # JSON I/O for config/presets/benchmarks
-├── preset_manager.py         # Preset dialogs (save/load/benchmark rating)
-├── gpu_monitor.py            # GPUMonitor QThread with nvidia-smi polling
-├── process_runner.py         # ProcessRunner + terminate_by_pid()
-├── process_inspector.py      # Runtime process arg introspection
-├── process_signals.py        # GPU monitor startup + free VRAM queries
-├── status_manager.py         # Status label updates + error handling
-├── float_slider_sync.py      # DirectClickSlider + Float/Integer Slider Creation
-├── help_parser.py            # Dynamic parameter extraction from llama-server --help
-├── output_rules.py           # Server-log rules mapped to automatic actions
-├── fork_manager.py           # Clone/build/switch llama.cpp forks
-├── basalt_manager.py         # Basalt install/update dialog (clone+build / pull+build)
-├── settings_dialog.py        # Theme, language, path settings
-├── chat_templates.py         # Model-specific chat templates for benchmarks
-├── http_benchmark_thread.py  # HTTP streaming benchmark QThread
-├── benchmark_manager.py      # Benchmark lifecycle orchestration
-├── hf_download_dialog.py     # Hugging Face model download dialog
-├── gguf_scan_dialog.py       # Cancellable scan progress dialog (GGUF + .basalt)
-├── model_inspector.py        # GGUF metadata on model selection
-├── model_info_fetcher.py     # Running model info via HTTP API
-├── measure_floor.py          # VBR lazy-mode pool floor measurement script
-├── verify_estimate.py        # Quick VRAM estimate verification script
-├── i18n.py                   # I18nManager + gettext system
-├── i18n_util.py              # Language helpers (auto-detect, defaults)
+├── llauncher.py              # Main window / orchestrator (entry point, ~3100 lines)
+│
+├── core/                     # Foundation: config, i18n, shared parameter vocabulary
+│   ├── i18n.py               # I18nManager + gettext system
+│   ├── i18n_util.py          # Language helpers (auto-detect, defaults)
+│   ├── storage.py            # JSON I/O for config/presets/benchmarks
+│   └── params.py             # Parameter definitions and types
+│
+├── engines/                  # llama.cpp and Basalt engine/model logic
+│   ├── gguf_utils.py         # GGUF parsing, CPU detection, model info
+│   ├── basalt_utils.py       # .basalt (BASALTMF) meta parsing, context length
+│   ├── basalt_scan.py        # .basalt integrity scan (structure, SHA-256, template AST)
+│   ├── command_builder.py    # CLI arg assembly (both engines) + param change signals
+│   ├── help_parser.py        # Dynamic parameter extraction from llama-server --help
+│   ├── vbr_calc.py           # VBR cache VRAM estimation helpers
+│   ├── chat_templates.py     # Model-specific chat templates for benchmarks
+│   ├── model_inspector.py    # GGUF metadata on model selection
+│   └── model_info_fetcher.py # Running model info via HTTP API
+│
+├── ui/                       # Widgets, dialogs, window construction
+│   ├── ui_builder.py         # Declarative UI construction
+│   ├── ui_helpers.py         # Text append, formatting utilities
+│   ├── ui_persistence.py     # Window geometry + splitter state
+│   ├── float_slider_sync.py  # DirectClickSlider + Float/Integer Slider Creation
+│   ├── status_manager.py     # Status label updates + error handling
+│   ├── settings_dialog.py    # Theme, language, path settings
+│   ├── preset_manager.py     # Preset dialogs (save/load/benchmark rating)
+│   ├── hf_download_dialog.py # Hugging Face model download dialog
+│   ├── gguf_scan_dialog.py   # Cancellable scan progress dialog (GGUF + .basalt)
+│   ├── fork_manager.py       # Clone/build/switch llama.cpp forks
+│   └── basalt_manager.py     # Basalt install/update dialog (clone+build / pull+build)
+│
+├── runtime/                  # Process lifecycle + hardware/output monitoring
+│   ├── process_runner.py     # ProcessRunner + terminate_by_pid()
+│   ├── process_inspector.py  # Runtime process arg introspection
+│   ├── process_signals.py    # GPU monitor startup + free VRAM queries
+│   ├── gpu_monitor.py        # GPUMonitor QThread with nvidia-smi polling
+│   └── output_rules.py       # Server-log rules mapped to automatic actions
+│
+├── benchmark/                # Benchmarking
+│   ├── benchmark_manager.py  # Benchmark lifecycle orchestration
+│   └── http_benchmark_thread.py  # HTTP streaming benchmark QThread
+│
+├── scripts/                  # Standalone one-off utilities
+│   ├── measure_floor.py      # VBR lazy-mode pool floor measurement script
+│   └── verify_estimate.py    # Quick VRAM estimate verification script
+│
 ├── gguf_radar/               # GGUF radar scan package (rules, template AST, verdict)
 ├── locales/                  # Translation JSON files (de.json, en.json)
 ├── docs/                     # Reference docs (KV cache sizes, VBR architecture)

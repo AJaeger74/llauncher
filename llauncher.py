@@ -17,36 +17,36 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found, exe_display_name, add_exe_item, find_exe_by_name
-from help_parser import parse_cache_type_options
-from storage import (
+from engines.gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found, exe_display_name, add_exe_item, find_exe_by_name
+from engines.help_parser import parse_cache_type_options
+from core.storage import (
     load_config, save_config, load_presets, save_presets,
     load_benchmarks, save_benchmarks, apply_preset
 )
-from gpu_monitor import GPUMonitor, update_gpu_display
-from process_runner import ProcessRunner
-from float_slider_sync import DirectClickSlider
-from preset_manager import (
+from runtime.gpu_monitor import GPUMonitor, update_gpu_display
+from runtime.process_runner import ProcessRunner
+from ui.float_slider_sync import DirectClickSlider
+from ui.preset_manager import (
     show_preset_save_dialog,
     show_preset_load_dialog,
     show_preset_args as preset_show_args,
     ask_quality_and_save_benchmark,
 )
-from settings_dialog import SettingsDialog
-from fork_manager import ForkManagerDialog
-from basalt_manager import BasaltManagerDialog
-from hf_download_dialog import HfDownloadDialog
+from ui.settings_dialog import SettingsDialog
+from ui.fork_manager import ForkManagerDialog
+from ui.basalt_manager import BasaltManagerDialog
+from ui.hf_download_dialog import HfDownloadDialog
 
 # Import i18n for lazy gettext() loading
-from i18n import I18nManager
+from core.i18n import I18nManager
 
-from command_builder import get_current_args, build_full_command, on_param_changed
-from ui_builder import build_llauncher_ui, setup_timers_and_load
-from model_inspector import on_model_selected
-from process_signals import start_gpu_monitor, get_free_gpu_memory
-from status_manager import update_status, handle_process_error, reset_progress_bar
-from ui_helpers import append_text_to_widget, _append_text_inline, _format_file_size
-from output_rules import match_output_rule
+from engines.command_builder import get_current_args, build_full_command, on_param_changed
+from ui.ui_builder import build_llauncher_ui, setup_timers_and_load
+from engines.model_inspector import on_model_selected
+from runtime.process_signals import start_gpu_monitor, get_free_gpu_memory
+from ui.status_manager import update_status, handle_process_error, reset_progress_bar
+from ui.ui_helpers import append_text_to_widget, _append_text_inline, _format_file_size
+from runtime.output_rules import match_output_rule
 
 
 
@@ -84,7 +84,7 @@ def t(key: str, **kwargs) -> str:
     return translatable(key, **kwargs)
 
 
-from params import get_param_definitions
+from core.params import get_param_definitions
 from PyQt6.QtCore import Qt, pyqtSignal, QDate, QTime, QEvent, QTimer
 from PyQt6.QtGui import QFont, QTextDocument
 from PyQt6.QtWidgets import (
@@ -222,7 +222,7 @@ class llauncher(QMainWindow):
         
         # CLI-Preset anwenden (wenn angegeben)
         if self._preset_name:
-            from storage import load_preset_by_name
+            from core.storage import load_preset_by_name
             preset = load_preset_by_name(self._preset_name)
             if preset:
                 apply_preset(self, preset, name=self._preset_name)
@@ -259,12 +259,12 @@ class llauncher(QMainWindow):
         Dies ist der Command, der beim nächsten Modell-Start verwendet wird.
         get_full_args() liefert dieselbe argv-Liste wie der echte Start.
         """
-        from command_builder import get_full_args
+        from engines.command_builder import get_full_args
         return " ".join(get_full_args(self))
     
     def apply_theme(self, use_light: bool):
         """Apply theme stylesheet based on use_light flag."""
-        from ui_builder import DARK_THEME, LIGHT_THEME
+        from ui.ui_builder import DARK_THEME, LIGHT_THEME
         self.light_theme = use_light
         stylesheet = LIGHT_THEME if use_light else DARK_THEME
         self.setStyleSheet(stylesheet)
@@ -367,7 +367,7 @@ class llauncher(QMainWindow):
         
         def reload_language(new_lang):
                 """Callback to reload language immediately."""
-                from i18n import I18nManager, gettext
+                from core.i18n import I18nManager, gettext
                 I18nManager.get_instance().reload(new_lang)
                 self.status_label.setText(gettext("status_ready"))
         
@@ -486,7 +486,7 @@ class llauncher(QMainWindow):
         from PyQt6.QtGui import QGuiApplication
         from PyQt6.QtWidgets import QProgressDialog
         try:
-            from gguf_scan_dialog import GgufScanWorker, GgufScanResultDialog
+            from ui.gguf_scan_dialog import GgufScanWorker, GgufScanResultDialog
         except Exception as exc:
             QMessageBox.warning(self, gettext("scan_dialog_title"),
                                 gettext("msg_scan_unavailable").format(error=str(exc)))
@@ -553,7 +553,7 @@ class llauncher(QMainWindow):
 
     def on_check_process_click(self):
         """Ruft check_running_processes() auf und zeigt Output im Debug-Fenster."""
-        from process_runner import check_running_processes
+        from runtime.process_runner import check_running_processes
         
         try:
             output = check_running_processes()
@@ -571,7 +571,7 @@ class llauncher(QMainWindow):
         Args:
             show_dialogs: Ob Warnungen/Dialoge angezeigt werden sollen (default: True)
         """
-        from process_runner import read_and_apply_running_args
+        from runtime.process_runner import read_and_apply_running_args
         
         # Prüfen ob UI-Komponenten initialisiert sind (Schutz vor Race Condition)
         if not hasattr(self, 'param_sliders') or not self.param_sliders:
@@ -718,13 +718,13 @@ class llauncher(QMainWindow):
         # Sichtbarkeit) + KV-Combo fuellen (Basalt-Modus; der von
         # read_and_apply_running_args geroutete --kv-Wert ueberlebt die
         # Neufuellung, wenn er gueltig ist)
-        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        from engines.command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(self)
         update_basalt_kv_options(self)
 
     def _show_external_args_dialog(self, external_args, model_path=None):
         """Zeigt einen Dialog mit externen Parametern (nicht in APP verwaltet)."""
-        from process_runner import show_external_args_dialog
+        from runtime.process_runner import show_external_args_dialog
         
         show_external_args_dialog(external_args, model_path, self)
 
@@ -749,7 +749,7 @@ class llauncher(QMainWindow):
         self.custom_cmd_edit.setText('\n'.join(lines))
 
     def browse_llama_dir(self):
-        from command_builder import is_basalt_model, basalt_display_root
+        from engines.command_builder import is_basalt_model, basalt_display_root
         if is_basalt_model(self):
             # Basalt-Modus: Installations-Root waehlen (enthaelt bin/basalt).
             # Der Wert geht nach basalt_path — NICHT nach llama_cpp_path.
@@ -856,7 +856,7 @@ class llauncher(QMainWindow):
         das Parameter-Panel auf Basalt um; itemData traegt den volle Pfad.
         """
         try:
-            from command_builder import basalt_display_root
+            from engines.command_builder import basalt_display_root
             root = basalt_display_root(self)
         except Exception:
             root = ""
@@ -912,7 +912,7 @@ class llauncher(QMainWindow):
         except Exception:
             pass
         try:
-            from command_builder import update_engine_param_ui
+            from engines.command_builder import update_engine_param_ui
             update_engine_param_ui(self)
         except Exception:
             pass
@@ -981,7 +981,7 @@ class llauncher(QMainWindow):
         self.update_cache_type_options(str(exe_full_path))
         
         # Parameter-Panel an die Engine anpassen (Labels + Sichtbarkeit)
-        from command_builder import update_engine_param_ui
+        from engines.command_builder import update_engine_param_ui
         update_engine_param_ui(self)
     
     def update_cache_type_options(self, binary_path: str, preset_values: dict = None):
@@ -1202,7 +1202,7 @@ class llauncher(QMainWindow):
             return 0.0  # CPU mode
 
         try:
-            from gguf_utils import estimate_vram_from_preset
+            from engines.gguf_utils import estimate_vram_from_preset
 
             vbr_cal = getattr(self, '_calibrated_v_bytes', None)
             preset_like = {
@@ -1329,7 +1329,7 @@ class llauncher(QMainWindow):
         port = "8080"
 
         # Read host/port from UI if set
-        from ui_helpers import sanitize_host, host_port
+        from ui.ui_helpers import sanitize_host, host_port
 
         host_edit = self.param_sliders.get("--host", {}).get("edit")
         if host_edit and host_edit.text().strip():
@@ -1442,7 +1442,7 @@ class llauncher(QMainWindow):
 
                 # --- VBR Simulation using vbr_calc ---
                 try:
-                    from vbr_calc import simulate_vbr, simulate_vbr_nemotron, effective_degradation
+                    from engines.vbr_calc import simulate_vbr, simulate_vbr_nemotron, effective_degradation
                     total_vram_bytes = gpu_total_mb * 1024 * 1024
 
                     # Use nemotron-specific wrapper for nemotron_h_moe models
@@ -1578,7 +1578,7 @@ class llauncher(QMainWindow):
         try:
             host = "localhost"
             port = "8080"
-            from ui_helpers import sanitize_host, host_port
+            from ui.ui_helpers import sanitize_host, host_port
             host_edit = getattr(self, "param_sliders", {}).get("--host", {}).get("edit")
             if host_edit:
                 h = host_edit.text().strip()
@@ -1629,7 +1629,7 @@ class llauncher(QMainWindow):
             },
         }
 
-        from gguf_utils import estimate_vram_from_preset
+        from engines.gguf_utils import estimate_vram_from_preset
         vbr_cal = getattr(self, '_calibrated_v_bytes', None)
         try:
             vram = estimate_vram_from_preset(preset_like, calibrated_v_bytes=vbr_cal)
@@ -1708,17 +1708,17 @@ class llauncher(QMainWindow):
     
     def on_param_changed(self):
         """Wrapper for command_builder.on_param_changed"""
-        from command_builder import on_param_changed as cb_on_param_changed
+        from engines.command_builder import on_param_changed as cb_on_param_changed
         cb_on_param_changed(self)
     
     def get_current_args(self) -> list:
         """Wrapper for command_builder.get_current_args"""
-        from command_builder import get_current_args as cb_get_current_args
+        from engines.command_builder import get_current_args as cb_get_current_args
         return cb_get_current_args(self)
     
     def build_full_command(self, external_args: dict = None) -> str:
         """Wrapper for command_builder.build_full_command"""
-        from command_builder import build_full_command as cb_build_full_command
+        from engines.command_builder import build_full_command as cb_build_full_command
         return cb_build_full_command(self, external_args)
     
     def on_benchmark_finished(self, tps, token_count):
@@ -2110,7 +2110,7 @@ class llauncher(QMainWindow):
             # shlex.split(build_full_command()) würde Werte mit Leerzeichen
             # (z.B. --chat-template-kwargs '{"think": false}') in mehrere
             # argv-Elemente zerhacken, weil die Anzeige-Zeile nicht gequoted ist.
-            from command_builder import get_full_args, is_basalt_model, resolve_basalt
+            from engines.command_builder import get_full_args, is_basalt_model, resolve_basalt
             args = get_full_args(self)
             args_str = " ".join(args)  # nur für Logging/Display
 
@@ -2128,7 +2128,7 @@ class llauncher(QMainWindow):
             # Basalt-Modelle sind keine GGUF-Dateien — Check nur fuer llama.cpp.
             if self.selected_model and not is_basalt_model(self):
                 try:
-                    from gguf_utils import check_model_architecture, get_binary_path, get_model_info as gguf_get_model_info
+                    from engines.gguf_utils import check_model_architecture, get_binary_path, get_model_info as gguf_get_model_info
                     model_info = gguf_get_model_info(self.selected_model)
                     arch = (model_info.get('arch') or 'unknown').strip('\x00 ')
                     binary = get_binary_path(self)
@@ -2216,7 +2216,7 @@ class llauncher(QMainWindow):
                     if getattr(self, '_model_load_error', False):
                         try:
                             # Versuche Architektur aus GGUF zu lesen
-                            from gguf_utils import get_model_info as gguf_get_model_info
+                            from engines.gguf_utils import get_model_info as gguf_get_model_info
                             model_path = self.selected_model
                             if model_path:
                                 arch = (gguf_get_model_info(model_path).get('arch') or 'unknown').strip('\x00 ')
@@ -2428,7 +2428,7 @@ class llauncher(QMainWindow):
 
     def check_existing_process(self):
         """Prüft ob bereits ein llama-server läuft und passt UI entsprechend an."""
-        from process_inspector import check_existing_process as pi_check
+        from runtime.process_inspector import check_existing_process as pi_check
         pi_check(self)
         self._manage_server_log_tailer()
 
@@ -2514,8 +2514,8 @@ class llauncher(QMainWindow):
         owns the log while it runs (it truncates the file on start), so the
         tailer is only for the adopted-external case.
         """
-        from process_inspector import find_log_holder
-        from process_runner import ServerLogTailer
+        from runtime.process_inspector import find_log_holder
+        from runtime.process_runner import ServerLogTailer
 
         runner = getattr(self, 'runner', None)
         if runner is not None and runner.isRunning():
@@ -2614,14 +2614,14 @@ class llauncher(QMainWindow):
     def run_benchmark_streaming(self):
         """Run HTTP-based benchmark in streaming mode for live display."""
         if not hasattr(self, 'benchmark_manager'):
-            from benchmark_manager import BenchmarkManager
+            from benchmark.benchmark_manager import BenchmarkManager
             self.benchmark_manager = BenchmarkManager(self)
         self.benchmark_manager.run_benchmark_streaming()
 
     def cancel_benchmark(self):
         """Cancel the currently running benchmark."""
         if not hasattr(self, 'benchmark_manager'):
-            from benchmark_manager import BenchmarkManager
+            from benchmark.benchmark_manager import BenchmarkManager
             self.benchmark_manager = BenchmarkManager(self)
         self.benchmark_manager.cancel_benchmark()
 
@@ -2684,7 +2684,7 @@ class llauncher(QMainWindow):
     def run_benchmark(self):
         """Run HTTP-based benchmark in standard mode."""
         if not hasattr(self, 'benchmark_manager'):
-            from benchmark_manager import BenchmarkManager
+            from benchmark.benchmark_manager import BenchmarkManager
             self.benchmark_manager = BenchmarkManager(self)
         self.benchmark_manager.run_benchmark()
 
@@ -2748,7 +2748,7 @@ class llauncher(QMainWindow):
 
     def _get_running_server_command(self) -> Optional[str]:
         """Liest Kommandozeile von laufendem llama-server Prozess aus /proc."""
-        from process_inspector import get_running_server_command as pi_get_cmd
+        from runtime.process_inspector import get_running_server_command as pi_get_cmd
         return pi_get_cmd(self)
     
     def _finalize_benchmark(self, tps: float = 0.0, tokens: int = 0):
@@ -2895,7 +2895,7 @@ class llauncher(QMainWindow):
         # Sichtbarkeit; selected_model wurde oben direkt gesetzt —
         # on_model_selected() feuert beim Config-Load nicht) + KV-Combo
         # fuellen (Basalt-Modus)
-        from command_builder import update_engine_param_ui, update_basalt_kv_options
+        from engines.command_builder import update_engine_param_ui, update_basalt_kv_options
         update_engine_param_ui(self)
         update_basalt_kv_options(self)
 
@@ -2919,17 +2919,17 @@ class llauncher(QMainWindow):
 
     def restore_geometry(self):
         """Fenster-Position, Größe und Splitter-State laden"""
-        from ui_persistence import restore_geometry as up_restore
+        from ui.ui_persistence import restore_geometry as up_restore
         up_restore(self)
 
     def resizeEvent(self, event):
         """Speichert Fenster-Geometrie bei jeder Größenänderung"""
-        from ui_persistence import save_window_geometry as up_save_geom
+        from ui.ui_persistence import save_window_geometry as up_save_geom
         up_save_geom(self)
 
     def closeEvent(self, event):
         """Fenster-Geometrie und Splitter-State speichern + Timer stoppen"""
-        from ui_persistence import save_window_state as up_save_state
+        from ui.ui_persistence import save_window_state as up_save_state
         up_save_state(self)
         self.process_check_timer.stop()
         self._stop_server_log_tailer()
@@ -2969,7 +2969,7 @@ class llauncher(QMainWindow):
 
         """
         try:
-            from gguf_utils import estimate_vram_from_preset
+            from engines.gguf_utils import estimate_vram_from_preset
             vram = estimate_vram_from_preset(preset)
         except Exception as e:  # pragma: no cover – defensive fallback
             self.debug_text.append(f"[estimate] Error: {e}\n")
@@ -2989,14 +2989,14 @@ def _estimate_from_preset(preset_name: str) -> int:
 
     Returns 0 on success, 1 on failure.
     """
-    from storage import load_preset_by_name
-    from gguf_utils import estimate_vram_from_preset, read_gpu_vram
+    from core.storage import load_preset_by_name
+    from engines.gguf_utils import estimate_vram_from_preset, read_gpu_vram
 
     preset = load_preset_by_name(preset_name)
     if preset is None:
         print(f"[estimate] ERROR: Preset '{preset_name}' not found in presets.json")
         # List available presets
-        from storage import load_presets
+        from core.storage import load_presets
         available = list(load_presets().keys())
         if available:
             print(f"  Available presets: {', '.join(available)}")
@@ -3072,12 +3072,12 @@ if __name__ == "__main__":
         sys.exit(_estimate_from_preset(args.preset))
 
     # Initialize i18n before creating any widgets
-    from i18n import I18nManager
+    from core.i18n import I18nManager
     
     i18n = I18nManager.get_instance()
     
     # Auto-detect language if missing and write it to config
-    from i18n_util import ensure_language, DEFAULT_LANG
+    from core.i18n_util import ensure_language, DEFAULT_LANG
     lang_code = ensure_language()
     print(f"[i18n] Config has 'language': {lang_code}")
 

@@ -11,9 +11,9 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from process_runner import find_llama_processes
-from process_inspector import check_existing_process
-from http_benchmark_thread import HTTPBenchmarkRunner
+from runtime.process_runner import find_llama_processes
+from runtime.process_inspector import check_existing_process
+from benchmark.http_benchmark_thread import HTTPBenchmarkRunner
 
 def test_basalt_process_detection():
     """Test that Basalt processes are detected correctly."""

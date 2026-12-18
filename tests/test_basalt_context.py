@@ -29,10 +29,10 @@ import types
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
-from basalt_utils import (
+from engines.basalt_utils import (
     read_basalt_context_length,
     read_basalt_meta,
     read_model_context_length,
@@ -319,7 +319,7 @@ def _make_window(tmpdir, ctx=1048576):
 
 def test_gui_basalt_sets_slider_maxima():
     from PyQt6.QtWidgets import QApplication
-    from model_inspector import on_model_selected
+    from engines.model_inspector import on_model_selected
 
     app = QApplication.instance() or QApplication([])
     tmpdir = tempfile.mkdtemp()
@@ -348,7 +348,7 @@ def test_gui_basalt_sets_slider_maxima():
 
 def test_gui_basalt_preset_load_keeps_value():
     from PyQt6.QtWidgets import QApplication
-    from model_inspector import on_model_selected
+    from engines.model_inspector import on_model_selected
 
     app = QApplication.instance() or QApplication([])
     tmpdir = tempfile.mkdtemp()
@@ -371,7 +371,7 @@ def test_gui_basalt_preset_load_keeps_value():
 
 def test_gui_basalt_without_ctx_leaves_slider():
     from PyQt6.QtWidgets import QApplication
-    from model_inspector import on_model_selected
+    from engines.model_inspector import on_model_selected
 
     app = QApplication.instance() or QApplication([])
     tmpdir = tempfile.mkdtemp()

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import sys
 sys.path.insert(0, '.')
 
-from http_benchmark_thread import HTTPBenchmarkRunner
+from benchmark.http_benchmark_thread import HTTPBenchmarkRunner
 
 def test_reasoning_effort():
     """Test that reasoning_effort is correctly determined."""

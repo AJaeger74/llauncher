@@ -23,7 +23,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 # Scan-Anomalien als Deutsch rendern: I18nManager-Default ist 'de', aber
 # ohne geladene Sprache faellt gettext auf nackte Keys zurueck.
-from i18n import I18nManager
+from core.i18n import I18nManager
 
 I18nManager.get_instance().load_language("de")
 
@@ -112,7 +112,7 @@ class FixtureTests(unittest.TestCase):
                 "meta": _meta_json(),
                 "tokenizer/chat_template.jinja": b"{{ messages[0]['content'] }}",
             })
-            from basalt_utils import read_basalt_meta
+            from engines.basalt_utils import read_basalt_meta
             meta = read_basalt_meta(p)
             self.assertIsNotNone(meta)
             self.assertEqual(meta["format"], "basalt")
@@ -137,7 +137,7 @@ class StructuralScanTests(unittest.TestCase):
     def test_valid_pack_is_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json()})
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "CLEAN")
             self.assertIsNone(res.error)
@@ -145,7 +145,7 @@ class StructuralScanTests(unittest.TestCase):
     def test_truncated_file_suspicious(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json()}, truncate=1000)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "SUSPICIOUS")
             self.assertTrue(any("trunc" in a.lower() for a in res.anomalies))
@@ -154,7 +154,7 @@ class StructuralScanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json()},
                            append=b"MZ" + b"\x90" * 100000)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertGreater(res.overlay_bytes, 0)
@@ -165,7 +165,7 @@ class StructuralScanTests(unittest.TestCase):
         # die GGUF-Schwelle von 64 KiB).
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json()}, append=b"X" * 10)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
 
@@ -176,7 +176,7 @@ class StructuralScanTests(unittest.TestCase):
             with open(p, "r+b") as f:
                 f.seek(HEADER_BYTES)
                 f.write(b"\xde\xad\xbe\xef")
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertGreater(res.slack_nonzero_bytes, 0)
@@ -200,7 +200,7 @@ class StructuralScanTests(unittest.TestCase):
             with open(p, "r+b") as f:
                 f.seek(16)  # magic(8) + version(4) + n(4) → file_bytes
                 f.write(struct.pack("<Q", file_bytes + len(payload)))
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertGreater(res.slack_nonzero_bytes, 0)
@@ -209,7 +209,7 @@ class StructuralScanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "x.basalt"
             p.write_bytes(b"NOTBASALT" + b"\x00" * 100)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "ERROR")
             self.assertIsNotNone(res.error)
@@ -225,7 +225,7 @@ class StructuralScanTests(unittest.TestCase):
                 entry_off = HEADER_FMT.size + 1 * ENTRY_FMT.size  # 2. Eintrag
                 f.seek(entry_off + 64 + 8)  # name(64) + offset(8) -> size
                 f.write(struct.pack("<Q", 10 ** 9))
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "SUSPICIOUS")
             self.assertTrue(any("file_bytes" in a for a in res.anomalies),
@@ -254,7 +254,7 @@ class PaddingDetailTests(unittest.TestCase):
     def test_json_padding_downgrades_to_suspicious(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._pack_with_json_padding(tmp)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "SUSPICIOUS")
             self.assertTrue(res.basalt_facts.get("padding_benign_json"))
@@ -274,7 +274,7 @@ class PaddingDetailTests(unittest.TestCase):
             with open(p, "r+b") as f:
                 f.seek(HEADER_BYTES)
                 f.write(b"\xde\xad\xbe\xef")
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             gaps = res.basalt_facts["padding_gaps"]
@@ -285,7 +285,7 @@ class PaddingDetailTests(unittest.TestCase):
     def test_gap_detail_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._pack_with_json_padding(tmp)
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             g = next(g for g in res.basalt_facts["padding_gaps"]
                      if g["hint"] == "json")
@@ -313,7 +313,7 @@ class PaddingDetailTests(unittest.TestCase):
                 dense_end = 2 * ALIGN + 5000
                 f.seek(dense_end + 64)
                 f.write(b"\xde\xad\xbe\xef")
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertNotIn("padding_benign_json", res.basalt_facts)
@@ -323,7 +323,7 @@ class PaddingDetailTests(unittest.TestCase):
     def test_anomalies_follow_language_setting(self):
         # Engelisch eingestellt -> Scan-Report auf Englisch (Andreas' Fall:
         # verdict-Texte durften nicht an Deutsch haengen bleiben).
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         mgr = I18nManager.get_instance()
         mgr.load_language("en")
         try:
@@ -332,7 +332,7 @@ class PaddingDetailTests(unittest.TestCase):
                 with open(p, "r+b") as f:
                     f.seek(HEADER_BYTES)
                     f.write(b"\xde\xad\xbe\xef")
-                from basalt_scan import scan_basalt_file
+                from engines.basalt_scan import scan_basalt_file
                 res = scan_basalt_file(str(p))
                 self.assertTrue(any("nonzero bytes in padding" in a
                                     for a in res.anomalies), res.anomalies)
@@ -351,14 +351,14 @@ class HashScanTests(unittest.TestCase):
 
     def test_quick_hash_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(self._pack(tmp)))
             self.assertEqual(res.verdict, "CLEAN")
             self.assertEqual(res.basalt_facts["quick_hash_mismatch"], 0)
 
     def test_quick_hash_tampered_small_section_malicious(self):
         with tempfile.TemporaryDirectory() as tmp:
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(self._pack(tmp, tamper="notes.txt")))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertTrue(any("SHA-256" in a for a in res.anomalies),
@@ -366,7 +366,7 @@ class HashScanTests(unittest.TestCase):
 
     def test_quick_hash_threshold(self):
         # Schwelle ohne riesige Fixtures pruefen (Unit-Ebene)
-        from basalt_scan import quick_hash_candidates, QUICK_HASH_MAX_BYTES
+        from engines.basalt_scan import quick_hash_candidates, QUICK_HASH_MAX_BYTES
         secs = [{"name": "meta", "size": 100},
                 {"name": "experts", "size": QUICK_HASH_MAX_BYTES + 1},
                 {"name": "edge", "size": QUICK_HASH_MAX_BYTES}]
@@ -375,14 +375,14 @@ class HashScanTests(unittest.TestCase):
 
     def test_verify_all_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
-            from basalt_scan import verify_basalt_hashes
+            from engines.basalt_scan import verify_basalt_hashes
             v = verify_basalt_hashes(str(self._pack(Path(tmp))))
             self.assertEqual(v["mismatched"], [])
             self.assertEqual(v["verified"], 2)
 
     def test_verify_detects_tamper(self):
         with tempfile.TemporaryDirectory() as tmp:
-            from basalt_scan import verify_basalt_hashes
+            from engines.basalt_scan import verify_basalt_hashes
             v = verify_basalt_hashes(
                 str(self._pack(Path(tmp), tamper="notes.txt")))
             self.assertEqual(v["mismatched"], ["notes.txt"])
@@ -393,7 +393,7 @@ class HashScanTests(unittest.TestCase):
         # Vollpruefung eskaliert auf MALICIOUS (anomaly-Regel wuerde nur
         # SUSPICIOUS geben).
         with tempfile.TemporaryDirectory() as tmp:
-            from basalt_scan import (scan_basalt_file, verify_basalt_hashes,
+            from engines.basalt_scan import (scan_basalt_file, verify_basalt_hashes,
                                      apply_full_verification)
             tampered = self._pack(Path(tmp), tamper="notes.txt")
             clean_dir = Path(tmp) / "clean"
@@ -422,7 +422,7 @@ class TemplateScanTests(unittest.TestCase):
                 "meta": _meta_json(),
                 "tokenizer/chat_template.jinja": CLEAN_TEMPLATE.encode(),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "CLEAN")
             self.assertEqual(res.template_findings, [])
@@ -434,7 +434,7 @@ class TemplateScanTests(unittest.TestCase):
                 "meta": _meta_json(),
                 "tokenizer/chat_template.jinja": CRITICAL_TEMPLATE.encode(),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "MALICIOUS")
             self.assertGreater(res.template_risk_score, 0)
@@ -447,7 +447,7 @@ class TemplateScanTests(unittest.TestCase):
                 "meta": _meta_json(),
                 "tokenizer/chat_template.jinja": HIGH_TEMPLATE.encode(),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "SUSPICIOUS")
             self.assertTrue(any(f.severity == "HIGH"
@@ -463,7 +463,7 @@ class TemplateScanTests(unittest.TestCase):
                     gguf_kv={"general.architecture": "test",
                              "tokenizer.chat_protocol": "qwen4"}),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "CLEAN")
             self.assertEqual(res.basalt_facts["chat_protocol"], "qwen4")
@@ -475,7 +475,7 @@ class TemplateScanTests(unittest.TestCase):
                     gguf_kv={"general.architecture": "test",
                              "tokenizer.chat_template": CLEAN_TEMPLATE}),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             self.assertEqual(res.verdict, "CLEAN")
             self.assertEqual(res.basalt_facts["template_source"], "gguf_kv")
@@ -489,7 +489,7 @@ class TemplateScanTests(unittest.TestCase):
                     license={"name": "Apache License 2.0"},
                     converter={"tool": "tools/convert/convert.py"}),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             facts = res.basalt_facts
             self.assertEqual(facts["model_name"], "TestModell")
@@ -506,7 +506,7 @@ class WorkerDispatchTests(unittest.TestCase):
             p = build_pack(Path(tmp), {"meta": _meta_json()})
             weird = Path(tmp) / "weird.gguf"  # falsche Endung — Magic zaehlt
             weird.write_bytes(p.read_bytes())
-            from gguf_scan_dialog import GgufScanWorker
+            from ui.gguf_scan_dialog import GgufScanWorker
             w = GgufScanWorker([str(weird)])
             w.run()  # synchron — kein Event-Loop noetig fuer den Test
             self.assertEqual(len(w.results), 1)
@@ -518,7 +518,7 @@ class WorkerDispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             junk = Path(tmp) / "junk.gguf"
             junk.write_bytes(b"NOT A MODEL" * 10)
-            from gguf_scan_dialog import GgufScanWorker
+            from ui.gguf_scan_dialog import GgufScanWorker
             w = GgufScanWorker([str(junk)])
             w.run()
             self.assertEqual(w.results[0].verdict, "ERROR")
@@ -531,7 +531,7 @@ class ScanDialogTests(unittest.TestCase):
     def setUp(self):
         from PyQt6.QtWidgets import QApplication
         self.app = QApplication.instance() or QApplication([])
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
 
     def _basalt_result(self, verdict="CLEAN", **extra_facts):
@@ -546,7 +546,7 @@ class ScanDialogTests(unittest.TestCase):
         return res
 
     def test_basalt_dialog_hides_sanitize_shows_full_verify(self):
-        from gguf_scan_dialog import GgufScanResultDialog
+        from ui.gguf_scan_dialog import GgufScanResultDialog
         d = GgufScanResultDialog(None, [self._basalt_result()])
         self.addCleanup(d.close)
         self.assertTrue(d.sanitize_btn.isHidden())
@@ -554,7 +554,7 @@ class ScanDialogTests(unittest.TestCase):
 
     def test_gguf_dialog_unchanged_buttons(self):
         from gguf_radar import FileScanResult
-        from gguf_scan_dialog import GgufScanResultDialog
+        from ui.gguf_scan_dialog import GgufScanResultDialog
         res = FileScanResult(target="/x/m.gguf", source_type="local")
         res.verdict = "SUSPICIOUS"
         d = GgufScanResultDialog(None, [res])
@@ -564,7 +564,7 @@ class ScanDialogTests(unittest.TestCase):
         self.assertTrue(d.full_verify_btn.isHidden())
 
     def test_format_scan_details_basalt(self):
-        from gguf_scan_dialog import format_scan_details
+        from ui.gguf_scan_dialog import format_scan_details
         res = self._basalt_result(
             chat_protocol="qwen4", model_name="Qwen4-35B-A3B",
             sources_count=33, license="Apache License 2.0")
@@ -576,7 +576,7 @@ class ScanDialogTests(unittest.TestCase):
         self.assertIn("33 Quelldateien", details)
 
     def test_format_scan_details_quick_mismatch_note(self):
-        from gguf_scan_dialog import format_scan_details
+        from ui.gguf_scan_dialog import format_scan_details
         res = self._basalt_result(verdict="MALICIOUS", quick_hash_mismatch=2)
         details = format_scan_details(res)
         self.assertIn("2 Mismatches", details)
@@ -584,7 +584,7 @@ class ScanDialogTests(unittest.TestCase):
         self.assertIn("CDR-Reinigung ist GGUF-only", details)
 
     def test_format_scan_details_full_hash(self):
-        from gguf_scan_dialog import format_scan_details
+        from ui.gguf_scan_dialog import format_scan_details
         res = self._basalt_result()
         res.basalt_facts["full_hash"] = {"total": 20, "verified": 20,
                                          "mismatched": []}
@@ -595,8 +595,8 @@ class ScanDialogTests(unittest.TestCase):
         # ECHTER Pfad: Fixture-Pack scannen, Dialog oeffnen, Full-Verify
         # ausloesen — Result muss sich in-place aktualisieren.
         import tempfile
-        from gguf_scan_dialog import GgufScanResultDialog
-        from basalt_scan import scan_basalt_file
+        from ui.gguf_scan_dialog import GgufScanResultDialog
+        from engines.basalt_scan import scan_basalt_file
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json(),
                                        "notes.txt": b"hello" * 100})
@@ -605,7 +605,7 @@ class ScanDialogTests(unittest.TestCase):
             self.addCleanup(d.close)
             # Worker-Lauf ohne Event-Loop: Signal ERST verbinden, dann
             # run() synchron ausfuehren (Direct-Connection im selben Thread)
-            from gguf_scan_dialog import _BasaltFullVerifyWorker
+            from ui.gguf_scan_dialog import _BasaltFullVerifyWorker
             w = _BasaltFullVerifyWorker(str(p))
             captured = []
             w.finished_signal.connect(captured.append)
@@ -619,7 +619,7 @@ class ScanDialogTests(unittest.TestCase):
     # --- Provenance im Report + Scanner-Fakten ---
 
     def test_format_scan_details_provenance_list(self):
-        from gguf_scan_dialog import format_scan_details
+        from ui.gguf_scan_dialog import format_scan_details
         res = self._basalt_result(
             sources=[{"path": "a.safetensors", "size": 1024,
                       "fingerprint": "ab" * 32}],
@@ -641,7 +641,7 @@ class ScanDialogTests(unittest.TestCase):
                                   "e" * 64}],
                     checkpoint={"config_sha256": "f" * 64}),
             })
-            from basalt_scan import scan_basalt_file
+            from engines.basalt_scan import scan_basalt_file
             res = scan_basalt_file(str(p))
             f = res.basalt_facts
             self.assertEqual(f["sources_count"], 1)
@@ -662,7 +662,7 @@ class ManualScanTests(unittest.TestCase):
     def setUp(self):
         from PyQt6.QtWidgets import QApplication
         self.app = QApplication.instance() or QApplication([])
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
 
     def _make_host(self):
@@ -677,7 +677,7 @@ class ManualScanTests(unittest.TestCase):
     def test_run_manual_model_scan_produces_results(self):
         from unittest.mock import patch
         from llauncher import llauncher
-        import gguf_scan_dialog as gsd
+        from ui import gguf_scan_dialog as gsd
         with tempfile.TemporaryDirectory() as tmp:
             p = build_pack(Path(tmp), {"meta": _meta_json(),
                                        "notes.txt": b"x" * 100})

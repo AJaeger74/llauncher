@@ -59,11 +59,11 @@ def main():
         # isolates ~/.llauncher completely. The expanduser() calls in
         # ui_helpers.py only affect file-dialog start dirs — harmless.
         from PyQt6.QtWidgets import QApplication
-        from i18n import I18nManager
+        from core.i18n import I18nManager
         I18nManager.get_instance().load_language('de')
         from llauncher import llauncher
-        from command_builder import get_full_args
-        from process_runner import ProcessRunner
+        from engines.command_builder import get_full_args
+        from runtime.process_runner import ProcessRunner
 
         app = QApplication([])
         window = llauncher()

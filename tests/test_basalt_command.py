@@ -27,11 +27,11 @@ import types
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
-import command_builder
-from command_builder import get_current_args, get_full_args, is_basalt_model, resolve_basalt
+from engines import command_builder
+from engines.command_builder import get_current_args, get_full_args, is_basalt_model, resolve_basalt
 
 
 class FakeCombo:
@@ -323,7 +323,7 @@ def test_basalt_custom_max_context_deduped():
 def test_context_label_switches_with_engine():
     """Label hinter 'Context Size': (-c) fuer llama.cpp, (--max-context)
     fuer Basalt — umschaltbar in beide Richtungen."""
-    from command_builder import update_engine_param_ui
+    from engines.command_builder import update_engine_param_ui
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
@@ -341,7 +341,7 @@ def test_context_label_switches_with_engine():
 def test_sampling_labels_switch_with_engine():
     """Sampling-Labels zeigen die aktiven Flag-Namen: (--temp) <-> (--temperature),
     (--repeat-penalty) <-> (--repetition-penalty); gleichnamige Flags bleiben."""
-    from command_builder import update_engine_param_ui
+    from engines.command_builder import update_engine_param_ui
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
@@ -382,7 +382,7 @@ def test_llama_only_params_hidden_in_basalt_mode():
     --slot-save-path, cache-type-k/v, -np) werden im Basalt-Modus ausgeblendet
     und im llama.cpp-Modus wieder eingeblendet. -np darf NICHT als
     --max-running-Ding durchgehen — er ist einfach weg."""
-    from command_builder import update_engine_param_ui, BASELT_HIDDEN_PARAMS
+    from engines.command_builder import update_engine_param_ui, BASELT_HIDDEN_PARAMS
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
@@ -414,7 +414,7 @@ def make_sampling_window(tmp: Path, model, values: dict):
     """Window mit PARAM_DEFINITIONS-Defaults aus params.py und Setz-Werten fuer
     die Sampling-Slider. values: {key: (widget_wert, ...)} — Float-Slider als
     Edit-Text, Integer-Slider (--top-k) als Slider-Wert."""
-    from params import PARAM_DEFINITIONS_BASE
+    from core.params import PARAM_DEFINITIONS_BASE
     definitions = {k: dict(v) for k, v in PARAM_DEFINITIONS_BASE.items()}
     param_sliders = {}
     for key, value in values.items():
@@ -457,7 +457,7 @@ def test_basalt_sampling_flags_sent_on_deviation():
 def test_basalt_sampling_defaults_not_sent():
     """Unangetastete Slider (Wert == Default aus params.py) senden KEINE Flags —
     Basalts Modell-file-Defaults bleiben wirksam."""
-    from params import PARAM_DEFINITIONS_BASE
+    from core.params import PARAM_DEFINITIONS_BASE
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
@@ -489,7 +489,7 @@ def test_basalt_sampling_deduped_against_custom_field():
 def test_llama_mode_custom_flags_untouched():
     """Im llama.cpp-Modus darf die Dedupe benutzerdefinierte Einträge nicht
     anfassen (BASELT_MANAGED_FLAGS sind dort nie in base_args)."""
-    from command_builder import _dedupe_custom_managed, BASELT_MANAGED_FLAGS
+    from engines.command_builder import _dedupe_custom_managed, BASELT_MANAGED_FLAGS
     base = ["/usr/bin/llama-server", "-m", "x.gguf", "--temp", "0.80"]
     custom = ["--temperature", "0.50", "--max-context", "999"]
     result = _dedupe_custom_managed(base, custom, BASELT_MANAGED_FLAGS)
@@ -521,8 +521,8 @@ def test_dir_field_and_header_switch_with_engine():
     """Das Directory-Feld schaltet im Basalt-Modus den Header auf
     'Basalt directory' und zeigt den Installations-Root; im llama.cpp-Modus
     zurueck auf llama_cpp_path."""
-    from command_builder import update_engine_param_ui
-    from i18n import I18nManager
+    from engines.command_builder import update_engine_param_ui
+    from core.i18n import I18nManager
     I18nManager.get_instance().load_language("en")
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
@@ -650,7 +650,7 @@ def test_basalt_kv_row_visibility():
     """Die KV-Combo-Zeile (--kv, BASELT_ONLY_PARAMS) ist im llama.cpp-Modus
     ausgeblendet und im Basalt-Modus sichtbar — umgekehrte Regel zu
     BASELT_HIDDEN_PARAMS."""
-    from command_builder import update_engine_param_ui, BASELT_ONLY_PARAMS
+    from engines.command_builder import update_engine_param_ui, BASELT_ONLY_PARAMS
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")
@@ -673,7 +673,7 @@ def test_parse_basalt_kv_values():
     """Parser fuer das Engine-Help: rohr-getrennte Alternativen
     ('--kv fp16|int8') werden aufgesplittet, '--kv-pool' (kein Wert-Flag)
     matcht nicht, Reihenhalt + Dedupe."""
-    from command_builder import _parse_basalt_kv_values
+    from engines.command_builder import _parse_basalt_kv_values
     help_text = (
         "  --kv fp16|int8       KV storage: int8 codes + fp16 scale\n"
         "  --kv nvfp4           4-bit K/V: E2M1 codes\n"
@@ -693,7 +693,7 @@ def test_update_basalt_kv_options():
     """Combo-Pflege: das Binary-`--help` wird geparst (Rohr-Split); bei
     Parse-Fehler bleibt die Fallback-Liste; ein gewaehlter Wert ueberlebt
     die Neufuellung, wenn er noch gueltig ist."""
-    from command_builder import update_basalt_kv_options, BASELT_KV_FALLBACK
+    from engines.command_builder import update_basalt_kv_options, BASELT_KV_FALLBACK
     tmp = Path(tempfile.mkdtemp())
     root = make_install_root(tmp)
     model = str(root / "models" / "Test-Model.basalt")

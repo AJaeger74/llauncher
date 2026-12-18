@@ -32,11 +32,11 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
-from process_runner import ServerLogTailer, LOG_TAIL_BACKREAD_BYTES
-from process_inspector import find_log_holder
+from runtime.process_runner import ServerLogTailer, LOG_TAIL_BACKREAD_BYTES
+from runtime.process_inspector import find_log_holder
 
 
 def wait_until(pred, timeout=5.0, app=None):
@@ -217,7 +217,7 @@ def t5_adopted_server_shows_log(app):
                                 stderr=subprocess.STDOUT, start_new_session=True)
         win = _fake_window()
         try:
-            with patch("process_inspector.find_llama_processes",
+            with patch("runtime.process_inspector.find_llama_processes",
                        return_value=[proc.pid]), \
                     patch.object(Path, "home", return_value=home):
                 win.check_existing_process()
@@ -262,7 +262,7 @@ def t6_adopted_server_without_log(app):
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         win = _fake_window()
         try:
-            with patch("process_inspector.find_llama_processes",
+            with patch("runtime.process_inspector.find_llama_processes",
                        return_value=[proc.pid]), \
                     patch.object(Path, "home", return_value=home):
                 win.check_existing_process()
@@ -283,7 +283,7 @@ def t6_adopted_server_without_log(app):
 
 def main():
     from PyQt6.QtWidgets import QApplication
-    from i18n import I18nManager
+    from core.i18n import I18nManager
     I18nManager.get_instance().load_language("en")   # sonst "missing in de"-Warnungen
     app = QApplication(sys.argv)
     t1_replay_and_follow(app)

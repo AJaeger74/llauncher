@@ -71,7 +71,7 @@ def _run_finished(metrics):
 
     # Tests pruefen englische Debug-Zeilen — Sprache deterministisch
     # auf 'en' setzen, unabhaengig davon, was andere Test-Module laden.
-    from i18n import I18nManager
+    from core.i18n import I18nManager
     I18nManager.get_instance().load_language("en")
 
     captured = {}
@@ -145,13 +145,13 @@ class CacheBustNonceTests(unittest.TestCase):
     auch bei übernommenem (warmgecachten) Server vorhanden ist."""
 
     def test_nonce_unique_per_call(self):
-        from http_benchmark_thread import HTTPBenchmarkRunner
+        from benchmark.http_benchmark_thread import HTTPBenchmarkRunner
         n1 = HTTPBenchmarkRunner._cache_bust_nonce()
         n2 = HTTPBenchmarkRunner._cache_bust_nonce()
         self.assertNotEqual(n1, n2)
 
     def test_nonce_format(self):
-        from http_benchmark_thread import HTTPBenchmarkRunner
+        from benchmark.http_benchmark_thread import HTTPBenchmarkRunner
         n = HTTPBenchmarkRunner._cache_bust_nonce()
         self.assertTrue(n.startswith("[[bmk-"))
         self.assertTrue(n.endswith("]]"))
@@ -165,7 +165,7 @@ class CacheBustNonceTests(unittest.TestCase):
     def test_nonce_breaks_prompt_prefix(self):
         # Zwei Läufe mit gleichem Basis-Prompt ergeben unterschiedliche
         # Final-Prompts -> Basalt kann den Praefix nicht mehr cachen.
-        from http_benchmark_thread import HTTPBenchmarkRunner
+        from benchmark.http_benchmark_thread import HTTPBenchmarkRunner
         base = "Erkläre die Quantenverschränkung."
         p1 = f"{HTTPBenchmarkRunner._cache_bust_nonce()}\n{base}"
         p2 = f"{HTTPBenchmarkRunner._cache_bust_nonce()}\n{base}"

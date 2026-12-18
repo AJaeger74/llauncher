@@ -37,7 +37,7 @@ from typing import Dict, Any, Tuple
 
 # Import llauncher utilities
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gguf_utils import get_model_info, estimate_vram, read_gguf_context_length
+from engines.gguf_utils import get_model_info, estimate_vram, read_gguf_context_length
 
 
 # ============================================================
@@ -324,7 +324,7 @@ def test_vbr_lazy_floor_scaling() -> bool:
     """
     section("TEST 3c: VBR lazy floor scales with weight size (3-point fit)")
 
-    from gguf_utils import _vbr_lazy_base_mb
+    from engines.gguf_utils import _vbr_lazy_base_mb
 
     # The three measured floors: (name, weights_mib, measured_pool_mib).
     # _vbr_lazy_base_mb must land within tolerance of the measured non-weight

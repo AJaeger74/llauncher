@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-PROJ = Path(__file__).resolve().parent
+PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
 
 WORK = Path(tempfile.mkdtemp(prefix="llauncher_test_"))
@@ -120,11 +120,11 @@ def main():
     app = QApplication(sys.argv)
 
     # i18n sauber laden (Test-Artefakt sonst: leeres Dict → "missing in de" für alle Keys)
-    from i18n import I18nManager
+    from core.i18n import I18nManager
     I18nManager.get_instance().load_language("en")
 
     # ── T1: SettingsDialog Sektion + 5-Tupel ─────────────────────────────
-    from settings_dialog import SettingsDialog
+    from ui.settings_dialog import SettingsDialog
     dlg = SettingsDialog(None, False, "en",
                          launch_cmd_start="a b", launch_cmd_finish="c d")
     assert dlg.cmd_start_edit.text() == "a b"
@@ -150,7 +150,7 @@ def main():
     if _mon is not None:
         _mon.stop()
 
-    import gguf_utils
+    from engines import gguf_utils
     gguf_utils.get_model_info = lambda *a, **k: {"arch": "llama"}
     gguf_utils.check_model_architecture = lambda *a, **k: None
     # (Dummy-Binary exitet auf SIGINT mit 0 → kein Crash-Dialog beim Stoppen.)
@@ -217,7 +217,7 @@ def main():
         # Regression: Status darf nicht auf "Loading model..." hängen bleiben,
         # nur weil launch_cmd_finish konfiguriert ist (früher: return im
         # on_output-Zweig übersprang den Idle-Statuswechsel).
-        from i18n import gettext as _tr
+        from core.i18n import gettext as _tr
         loading_txt = _tr("status_loading_model")
         t0 = time.time()
         while win.status_label.text() == loading_txt and time.time() - t0 < 10:
@@ -372,7 +372,7 @@ def main():
         # Der detachete Kind-Prozess überlebt das Schliessen (gewollt) — für
         # den Test wieder abschiessen (ignoriert INT/TERM, nur SIGKILL wirkt).
         if child_pid:
-            from process_runner import ProcessRunner
+            from runtime.process_runner import ProcessRunner
             ProcessRunner.terminate_by_pid(child_pid, timeout_sec=2.0)
         print("T8 OK: GUI-Schliessen detachiert ohne Crash-Dialog/Restart-Schleife")
 
