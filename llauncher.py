@@ -50,13 +50,6 @@ from ui.ui_helpers import append_text_to_widget, _append_text_inline, _format_fi
 from runtime.output_rules import match_output_rule
 
 
-
-
-
-
-
-
-
 from core.params import get_param_definitions
 from PyQt6.QtCore import Qt, pyqtSignal, QDate, QTime, QEvent, QTimer
 from PyQt6.QtGui import QFont, QTextDocument
@@ -101,10 +94,6 @@ from PyQt6.QtWidgets import (
 # liegt jetzt in benchmark/basalt_log.py und wird in den Imports re-exportiert.
 
 
-
-
-
-
 # Main-window-Mixins (Responsibility-Gruppen der llauncher-Klasse)
 from benchmark.benchmark_mixin import BenchmarkMixin
 from runtime.process_mixin import ProcessMixin
@@ -147,20 +136,18 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
         self._log_no_holder_pid = None  # pid already checked: holds no log
         self._preset_name = preset_name  # CLI preset (wird nach UI-Setup angewendet)
         self._current_preset = None  # aktives Preset-Dict (None = manuell / kein Preset geladen)
-        
+
         # Theme
         self.light_theme = False
-        
+
         # Dynamische Parameter definieren
         self.PARAM_DEFINITIONS = get_param_definitions()
 
-        
- 
         build_llauncher_ui(self)
         if sys.platform == "darwin":
             self.stats_label.setText(gettext("macos_no_gpu_telemetry"))
         setup_timers_and_load(self)
-        
+
         # CLI-Preset anwenden (wenn angegeben)
         if self._preset_name:
             from core.storage import load_preset_by_name
@@ -172,16 +159,16 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
                 self.debug_text.append(t("msg_preset_loaded_cli", name=self._preset_name))
             else:
                 self.debug_text.append(t("msg_preset_not_found_cli", name=self._preset_name))
-        
+
         # Fenster-Geometrie und Splitter-State laden (nach UI-Setup)
         self.restore_geometry()
         self.process_check_timer.setInterval(1000)  # 1 Sekunde
         self.process_check_timer.timeout.connect(self.check_existing_process)
         self.process_check_timer.start()
-        
+
        # Prüfen ob bereits ein llama-server läuft (vom User gestartet)
         self.check_existing_process()
-    
+
     def keyPressEvent(self, event):
         """c → Kommandozeile basierend auf aktuellen GUI-Einstellungen (was beim nächsten Start verwendet wird)."""
         if event.key() == Qt.Key.Key_C:
@@ -193,32 +180,32 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
                 except Exception as e:
                     self.debug_text.append(gettext("msg_generic_error").format(error=e))
         super().keyPressEvent(event)
-    
+
     def _build_ui_command(self) -> str:
         """Baut den Command direkt aus UI-Werten — ohne laufenden Prozess zu berücksichtigen.
-        
+
         Dies ist der Command, der beim nächsten Modell-Start verwendet wird.
         get_full_args() liefert dieselbe argv-Liste wie der echte Start.
         """
         from engines.command_builder import get_full_args
         return " ".join(get_full_args(self))
-    
+
     def apply_theme(self, use_light: bool):
         """Apply theme stylesheet based on use_light flag."""
         from ui.ui_builder import DARK_THEME, LIGHT_THEME
         self.light_theme = use_light
         stylesheet = LIGHT_THEME if use_light else DARK_THEME
         self.setStyleSheet(stylesheet)
-        
+
         # Update params_widget background to match theme
         bg_color = "#ffffff" if use_light else "#1e1e1e"
         color = "#333333" if use_light else "#cccccc"
         border = "border: 1px solid #cccccc;" if use_light else "border: none;"
-        
+
         # Update params_widget (the inner widget with all parameters)
         if hasattr(self, 'params_widget'):
             self.params_widget.setStyleSheet(f"QWidget {{ background-color: {bg_color}; }}")
-        
+
         # Apply to all slider edit fields
         for key, slider_dict in getattr(self, 'param_sliders', {}).items():
             if isinstance(slider_dict, dict) and "edit" in slider_dict:
@@ -227,14 +214,14 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
             elif isinstance(slider_dict, dict) and "combo" in slider_dict:
                 combo_widget = slider_dict["combo"]
                 combo_widget.setStyleSheet(f"QComboBox {{ padding: 5px; border-radius: 3px; background-color: {bg_color}; color: {color}; {border} }}")
-        
+
         # Update stats label colors to match theme
         if hasattr(self, 'stats_label'):
             if use_light:
                 self.stats_label.setStyleSheet("color: #333333; padding: 10px;")
             else:
                 self.stats_label.setStyleSheet("color: #cccccc; padding: 10px;")
-        
+
         # Update progress bar colors to match theme
         if hasattr(self, 'bench_progress_bar'):
             bar_bg = "#e0e0e0" if use_light else "#2d2d2d"
@@ -253,42 +240,6 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
                     border-radius: 3px;
                 }}
             """)
-    
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    
-    
-    
-    
-    
-    
-
-
-
-
-
-
-
-
-
 
     def on_slider_changed(self, param_key: str, value: int):
         pass
@@ -308,41 +259,27 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
                 self.param_sliders[param_key]["slider"].setValue(int_value)
             except ValueError:
                 pass
-    
+
     def on_param_changed(self):
         """Wrapper for command_builder.on_param_changed"""
         from engines.command_builder import on_param_changed as cb_on_param_changed
         cb_on_param_changed(self)
-    
+
     def get_current_args(self) -> list:
         """Wrapper for command_builder.get_current_args"""
         from engines.command_builder import get_current_args as cb_get_current_args
         return cb_get_current_args(self)
-    
+
     def build_full_command(self, external_args: dict = None) -> str:
         """Wrapper for command_builder.build_full_command"""
         from engines.command_builder import build_full_command as cb_build_full_command
         return cb_build_full_command(self, external_args)
-    
-        
+
         # Progress bar stays visible - will be reset by check_existing_process()
-    
-    
-
-
-
 
     def copy_debug(self):
         self.debug_text.selectAll()
         self.debug_text.copy()
-
-
-
-
-
-
-
-    
 
     # ----------------------------------------------------------------------
     # Helper: is there a running llama process that can be reused?
@@ -356,30 +293,18 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
         exe_path = str(Path(self.llama_cpp_path) / exe_display_name(self.exe_combo.currentText()))
        # Simple check - if the executable part matches we assume it's the same run.
         return exe_path in cmd
-    
+
     def _append_text_inline(self, text: str):
         """Append text to debug_text - handles both inline and multi-line content."""
         # Debug: Log all received signals
         import sys
-  
-        
+
         # Use append for reliability with QTextEdit
         self.debug_text.append(text)
 
-
-
-
-
-
-    
-
     # save_benchmark jetzt in preset_manager.py ausgelagert
-    
-
 
     # show_preset_args jetzt in preset_manager.py ausgelagert
-
-
 
     def restore_geometry(self):
         """Fenster-Position, Größe und Splitter-State laden"""
@@ -415,8 +340,6 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
             _scan_w.wait(3000)
 
         event.accept()
-
-
 
 
 # storage-Imports nur noch für load_config und apply_presets (in Methoden inline)
@@ -514,9 +437,9 @@ if __name__ == "__main__":
 
     # Initialize i18n before creating any widgets
     # (I18nManager/gettext/translatable/t sind auf Modulebene importiert)
-    
+
     i18n = I18nManager.get_instance()
-    
+
     # Auto-detect language if missing and write it to config
     from core.i18n_util import ensure_language, DEFAULT_LANG
     lang_code = ensure_language()
@@ -525,13 +448,13 @@ if __name__ == "__main__":
     if not i18n.load_language(lang_code):
         i18n.load_language(DEFAULT_LANG)
         lang_code = DEFAULT_LANG
-    
+
     print(f"[i18n] Active language: {lang_code}")
     print(f"[i18n] Available languages: {i18n.get_available_languages()}")
-    
+
     if args.preset:
         print(f"[preset] Loading preset: {args.preset}")
-    
+
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
 
