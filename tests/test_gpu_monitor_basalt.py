@@ -6,8 +6,14 @@ Deckt ab: Engine-Erkennung, Host/Port-Auflösung aus dem Custom-Commands-
 Feld, Basalt-Slot-Aggregation (eigene Feldnamen + Multi-Slot) und den
 unveränderten llama.cpp-Parsing-Pfad.
 
-Run with: .venv/bin/python test_gpu_monitor_basalt.py
+Run with: .venv/bin/python tests/test_gpu_monitor_basalt.py
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import json
 import os

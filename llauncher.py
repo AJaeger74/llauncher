@@ -517,11 +517,19 @@ class llauncher(QMainWindow):
                 overall = (index + done / file_total) / total_files
             else:
                 overall = index / total_files
-            prog.setValue(min(100, int(overall * 100)))
-            if 0 <= index < total_files:
-                prog.setLabelText(gettext("msg_scanning_model").format(
-                    index=index + 1, total=total_files,
-                    file=Path(files[index]).name))
+            # Queued-Signale können nach Dialog-Zerstörung noch deliveryt
+            # werden (z. B. Fenster geschlossen / Auto-Restart-Timer in
+            # späterer Event-Loop) — dann ist prog ein gelöschter
+            # C++-Zweig und setValue würde in einem Qt-Slot mit qFatal
+            # aborten.
+            try:
+                prog.setValue(min(100, int(overall * 100)))
+                if 0 <= index < total_files:
+                    prog.setLabelText(gettext("msg_scanning_model").format(
+                        index=index + 1, total=total_files,
+                        file=Path(files[index]).name))
+            except RuntimeError:
+                pass  # Dialog bereits zerstört
 
         worker.progress.connect(on_progress)
         prog.canceled.connect(worker.cancel)

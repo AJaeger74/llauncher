@@ -6,8 +6,14 @@ gecachte KV-Prefix ist gratis; service.py request_timings: prompt_n =
 prompt_tokens - cache_n). Lantielt die Gesamtzahl durch diese Zeit, explodiert
 die Preload-TPS bei Cache-Hit ins Millionental.
 
-Run: QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test_prefill_cache_tps
+Run: QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest tests.test_prefill_cache_tps
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 import unittest
 
@@ -62,6 +68,11 @@ def _run_finished(metrics):
     und liefert (captured_kwargs, debug_text_lines)."""
     from unittest.mock import patch
     import llauncher as ll_mod
+
+    # Tests pruefen englische Debug-Zeilen — Sprache deterministisch
+    # auf 'en' setzen, unabhaengig davon, was andere Test-Module laden.
+    from i18n import I18nManager
+    I18nManager.get_instance().load_language("en")
 
     captured = {}
 

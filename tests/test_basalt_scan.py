@@ -3,8 +3,14 @@
 Fixturen sind synthetische BASALTMF-Packs in tmp — keine
 host-abhaengigen Pfade.
 
-Run: QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test_basalt_scan
+Run: QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest tests.test_basalt_scan
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import hashlib
 import json
 import os

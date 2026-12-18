@@ -10,8 +10,14 @@ Verifiziert mit der ECHTEN llauncher-UI (offscreen, temporaeres Home).
 Das echte ~/.llauncher wird nicht angefasst; Timer und GPU-Monitor
 werden direkt nach dem Bau gestoppt (laufender Server auf :8080).
 
-Run: QT_QPA_PLATFORM=offscreen .venv/bin/python test_stats_row_layout.py
+Run: QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_stats_row_layout.py
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import sys

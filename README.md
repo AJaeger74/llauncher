@@ -198,8 +198,8 @@ Closing the window stops a server started by this launcher; an independently
 started server is left running.
 
 Run the portable process tests with
-`.venv/bin/python -m unittest test_process_portability -v`.
-With `llama-server` on PATH, `.venv/bin/python test_smoke.py` also checks
+`.venv/bin/python -m unittest tests.test_process_portability -v`.
+With `llama-server` on PATH, `.venv/bin/python tests/test_smoke.py` also checks
 GUI initialization and the native server invocation using temporary settings.
 The smoke test is headless (offscreen) and platform-neutral; it is not a
 full macOS verification — that would need a manual run with a small GGUF
@@ -404,7 +404,7 @@ Verified on Linux; macOS behavior is untested (documented limitation in
 ├── docs/                     # Reference docs (KV cache sizes, VBR architecture)
 ├── examples/                 # Example configs (fork entries)
 ├── Start.command             # macOS double-click launcher
-├── test_*.py                 # 19 test modules (offscreen-runnable, repo root)
+├── tests/                    # 19 test modules (unittest + script-style, offscreen)
 └── README.md
 ```
 

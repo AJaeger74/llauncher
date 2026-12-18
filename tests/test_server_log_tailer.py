@@ -14,6 +14,12 @@ recent history replayen, dann live folgen.
       der den Log hält → Debug-Output bekommt Marker + Log-Zeilen
   T6  Negativfall: adoptierter Server hält den Log NICHT → kein Tailer, kein Marker
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import subprocess

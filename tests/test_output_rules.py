@@ -2,9 +2,15 @@
 """Tests für die Debug-Output-Regeln (output_rules.py) und deren
 Verdrahtung im llauncher-Hauptfenster.
 
-Lauf: python3 -m unittest test_output_rules -v
+Lauf: python3 -m unittest tests.test_output_rules -v
 (headless: QT_QPA_PLATFORM=offscreen wird gesetzt)
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import sys

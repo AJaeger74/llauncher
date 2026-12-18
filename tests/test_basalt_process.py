@@ -2,8 +2,14 @@
 
 Die Basalt-Installation ist ein tmp-Fixtur — keine host-abhaengigen Pfade.
 
-Run with .venv/bin/python -m unittest test_basalt_process.
+Run with .venv/bin/python -m unittest tests.test_basalt_process.
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import atexit
 import shutil
 import sys

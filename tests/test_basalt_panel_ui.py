@@ -11,8 +11,14 @@ Das echte ~/.llauncher wird NICHT angefasst (temporaeres Home + Patch).
 Der laufende Basalt-Server auf :8080 wird ueber gestoppte Timer
 (process_check_timer, gpu_monitor) gemieden.
 
-Run: QT_QPA_PLATFORM=offscreen .venv/bin/python test_basalt_panel_ui.py
+Run: QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_basalt_panel_ui.py
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import sys

@@ -1,4 +1,10 @@
-"""Run with .venv/bin/python -m unittest test_process_portability."""
+"""Run with .venv/bin/python -m unittest tests.test_process_portability."""
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 import shlex
 import signal

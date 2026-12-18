@@ -216,8 +216,8 @@ with a 400.
 | `test_basalt_panel_ui.py` | script (offscreen E2E, real Qt widgets) | 15/15 |
 | `test_server_log_tailer.py` | script | pass |
 
-Run: `.venv/bin/python -m unittest test_basalt_process test_gpu_monitor_basalt`
-plus the script-style files directly (`.venv/bin/python test_basalt_command.py` etc.).
+Run: `.venv/bin/python -m unittest tests.test_basalt_process tests.test_gpu_monitor_basalt`
+plus the script-style files directly (`.venv/bin/python tests/test_basalt_command.py` etc.).
 
 ---
 

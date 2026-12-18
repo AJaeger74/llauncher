@@ -1553,9 +1553,16 @@ class HfDownloadDialog(QDialog):
 
     def _on_scan_progress(self, progress):
         index, done, total = progress
-        if total > 0:
-            self.progress_bar.setValue(int(done * 100 // total))
-        self._update_scan_status(index)
+        # Queued-Signale nach Dialog-Zerstörung abfangen: wenn der
+        # Download-Dialog schon geschlossen ist, sind die Widgets
+        # gelöschte C++-Zweige — ein RuntimeError in diesem Slot würde
+        # in PyQt6 mit qFatal aborten.
+        try:
+            if total > 0:
+                self.progress_bar.setValue(int(done * 100 // total))
+            self._update_scan_status(index)
+        except RuntimeError:
+            pass
 
     def _on_scan_finished(self, results: list):
         self.download_btn.setEnabled(True)

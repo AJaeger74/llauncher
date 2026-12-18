@@ -25,6 +25,12 @@ Improvements over the former test_macos_smoke.py (review in CLAUDE.md):
 - try/finally cleanup so failed assertions do not leave window and
   threads behind; timeout errors include the captured server output
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import shutil

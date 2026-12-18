@@ -439,7 +439,16 @@ class GgufScanResultDialog(QDialog):
 
         worker = _BasaltFullVerifyWorker(self.results[0].target, parent=self)
         self._verify_worker = worker
-        worker.progress.connect(prog.setValue)
+
+        def _verify_progress(value):
+            # Queued-Signale nach Dialog-Zerstörung abfangen (siehe
+            # llauncher._run_manual_model_scan.on_progress).
+            try:
+                prog.setValue(value)
+            except RuntimeError:
+                pass
+
+        worker.progress.connect(_verify_progress)
         worker.finished_signal.connect(
             lambda r: self._on_full_verify_done(prog, worker, r))
         worker.start()

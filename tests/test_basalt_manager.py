@@ -4,8 +4,14 @@ Die "Installationen" sind tmp-Fixturen — keine host-abhaengigen Pfade.
 Der Dialog-Test laeuft offscreen mit echtem Qt und einem gepatchten
 Path.home, damit basalt.json nach ~/.llauncher des tmp-Home schreibt.
 
-Run with .venv/bin/python -m unittest test_basalt_manager.
+Run with .venv/bin/python -m unittest tests.test_basalt_manager.
 """
+
+import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import atexit
 import json
 import os

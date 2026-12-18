@@ -2,6 +2,12 @@
 """Test script to verify Basalt reasoning_effort implementation."""
 
 import sys
+from pathlib import Path
+
+# Make repo-root modules importable when tests run from tests/ directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import sys
 sys.path.insert(0, '.')
 
 from http_benchmark_thread import HTTPBenchmarkRunner
