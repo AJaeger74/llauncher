@@ -24,7 +24,7 @@ from core.i18n import gettext, translatable, t
 
 from core.storage import apply_preset, load_config, load_presets, save_presets
 from engines.gguf_utils import combo_is_not_found, exe_display_name, find_exe_by_name
-from ui.preset_manager import show_preset_load_dialog, show_preset_save_dialog
+from ui.preset_manager import show_preset_load_dialog, show_preset_save_dialog, show_preset_args as preset_show_args
 
 class PresetConfigMixin:
     """Preset- und Config speichern/laden/anwenden."""

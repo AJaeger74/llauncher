@@ -330,6 +330,7 @@ class BenchmarkMixin:
                 return f"{model_path} {' '.join(params)}"
         
         # 2. Prüfe ob Server bereits läuft (HTTP-Ping)
+        from engines.model_info_fetcher import fetch_running_model_info
         server_info = fetch_running_model_info()
         if server_info and server_info.get("model_name"):
             params = server_info["params"]
