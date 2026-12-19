@@ -644,6 +644,13 @@ def get_current_args(window) -> list:
                     if edit_widget:
                         if multiplier > 1.0:
                             edit_widget.setText(f"{value:.2f}")
+                        elif (param_key == "-ngl"
+                              and hasattr(window, "ngl_all_checkbox")
+                              and window.ngl_all_checkbox.isChecked()):
+                            # "all"-Checkbox angekreuzt: Edit muss "all" zeigen
+                            # und nicht die Slider-Zahl (0) — sonst überschreibt
+                            # jeder on_param_changed-Aufruf das Preset-Zeichen "all".
+                            edit_widget.setText("all")
                         else:
                             edit_widget.setText(str(value))
                 else:

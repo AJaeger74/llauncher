@@ -187,6 +187,11 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # Flag: verhindern dass on_model_selected() den Context-Size Slider überschreibt
     window.loading_preset = True
 
+    # Debug-Meldungen sammeln: on_param_changed leert debug_text bei jeder
+    # Widget-Änderung im Params-Loop — angehängt wird erst am Ende, sonst
+    # verschluckt der Loop die Meldungen wieder.
+    preset_debug_messages = []
+
     # mmproj-Feld leeren VOR dem Preset-Load, damit kein alter Wert persistiert
     if hasattr(window, 'mmproj_line'):
         window.mmproj_line.setText("")
@@ -295,6 +300,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
 
     # Modell auswählen (voller Pfad)
     selected_model = preset.get("selected_model")
+    preset_model_in_combo = False
     sys.stderr.write(f"[preset] selected_model from preset dict: {selected_model}\n")
     if selected_model and Path(selected_model).exists():
         model_name = Path(selected_model).name
@@ -321,12 +327,14 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                 slider_data["slider"].setMaximum(effective_max)
 
             window.model_combo.setCurrentIndex(idx)
+            preset_model_in_combo = True
         else:
             # Modell nicht im Dropdown gefunden — trotzdem selected_model setzen und warnen
-            if hasattr(window, "debug_text") and window.debug_text:
-                from core.i18n import I18nManager
-                _gettext = I18nManager.get_instance().gettext
-                window.debug_text.append(f"  ⚠️ {_gettext('msg_model_not_in_dropdown').format(model_name=model_name)}")
+            window.selected_model = str(Path(selected_model).resolve())
+            from core.i18n import I18nManager
+            _gettext = I18nManager.get_instance().gettext
+            preset_debug_messages.append(
+                f"  ⚠️ {_gettext('msg_model_not_in_dropdown').format(model_name=model_name)}")
 
         # Architektur-Prüfung: IMMER durchführen (auch wenn Modell nicht im Dropdown war).
         # Nur statische Liste — ein Treffer bedeutet "nicht bekannt", kein harter Fehler.
@@ -341,8 +349,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                 gettext = I18nManager.get_instance().gettext
                 from PyQt6.QtWidgets import QMessageBox
                 arch_msg = gettext("msg_arch_unverified").format(arch=unsupported_arch)
-                if hasattr(window, "debug_text") and window.debug_text:
-                    window.debug_text.append(f"  ⚠️ {arch_msg}")
+                preset_debug_messages.append(f"  ⚠️ {arch_msg}")
                 QMessageBox.warning(
                     window,
                     gettext("msg_arch_unsupported_title"),
@@ -350,10 +357,10 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                 )
         except Exception as e:
             sys.stderr.write(f"[preset arch check] ERROR: {e}\n")
-            if hasattr(window, "debug_text") and window.debug_text:
-                from core.i18n import I18nManager
-                _gettext = I18nManager.get_instance().gettext
-                window.debug_text.append(f"  ⚠️ {_gettext('msg_arch_check_failed').format(error=e)}")
+            from core.i18n import I18nManager
+            _gettext = I18nManager.get_instance().gettext
+            preset_debug_messages.append(
+                f"  ⚠️ {_gettext('msg_arch_check_failed').format(error=e)}")
 
     # mmproj setzen (voller Pfad! - immer setzen, nicht nur wenn existiert!)
     mmproj_path = preset.get("mmproj_path", "")
@@ -457,12 +464,13 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
                     slider = slider_data["slider"]
                     slider.setValue(0)
 
-    # Debug: log loaded preset name
+    # Debug: log loaded preset name (Sammeln — on_param_changed leert
+    # debug_text bei jeder weiteren Widget-Änderung unten im Load.)
     preset_name = name or preset.get("name", "<unnamed>")
     sys.stderr.write(f"[preset] Loaded: {preset_name}\n")
-    if hasattr(window, "debug_text") and window.debug_text:
-        from core.i18n import I18nManager
-        window.debug_text.append(I18nManager.get_instance().gettext("msg_preset_loaded").format(name=preset_name))
+    from core.i18n import I18nManager
+    preset_debug_messages.append(
+        I18nManager.get_instance().gettext("msg_preset_loaded").format(name=preset_name))
     
     # Custom Commands aus Preset laden (immer setzen, bei alten Presets leeren)
     if hasattr(window, 'custom_cmd_edit') and window.custom_cmd_edit:
@@ -520,12 +528,35 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # model_combo Signale wieder freischalten (muss am Ende von apply_preset sein)
     if model_signals_blocked and hasattr(window, 'model_combo'):
         window.model_combo.blockSignals(False)
-        # Aktiviere on_model_selected_from_index explizit, damit window.selected_model
-        # den korrekten Pfad aus dem Preset bekommt (blockSignals(False) löst activated
-        # nicht immer aus)
-        current_idx = window.model_combo.currentIndex()
-        if current_idx >= 0:
-            window.on_model_selected_from_index(current_idx)
+        if preset_model_in_combo:
+            # Aktiviere on_model_selected_from_index explizit, damit
+            # window.selected_model den korrekten Pfad aus dem Preset
+            # bekommt (blockSignals(False) löst activated nicht immer aus)
+            current_idx = window.model_combo.currentIndex()
+            if current_idx >= 0:
+                window.on_model_selected_from_index(current_idx)
+        # Modell nicht im Dropdown: selected_model wurde direkt gesetzt;
+        # das Combo-Modell darf selected_model nicht überschreiben.
+
+    # on_model_selected_from_index() setzt das -c Maximum auf die
+    # Kontextlaenge des Combo-Modells — dabei kann der Preset-Wert geclampt
+    # werden (QSlider begrenzt den Wert beim Absenken des Maximums).
+    # Effektivs Maximum und Preset-Wert erneut anwenden.
+    if preset_c is not None and "-c" in window.param_sliders:
+        try:
+            slider_data = window.param_sliders["-c"]
+            slider = slider_data["slider"] if isinstance(slider_data, dict) else slider_data
+            ctx_length = read_model_context_length(selected_model) if selected_model else None
+            effective_max = max(ctx_length, preset_c) if ctx_length else preset_c
+            if slider.maximum() < effective_max:
+                slider.setMaximum(effective_max)
+            if slider.value() < preset_c:
+                slider.setValue(preset_c)
+            # -n Maximum wieder an das (erneut angehobene) -c Maximum koppeln
+            from ui.float_slider_sync import sync_max_tokens_limit
+            sync_max_tokens_limit(window)
+        except Exception:
+            pass
 
     # Flag zurücksetzen – on_model_selected() darf ab jetzt wieder normal arbeiten
     window.loading_preset = False
@@ -540,3 +571,10 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         update_basalt_kv_options(window)
     except Exception:
         pass
+
+    # Gesammelte Preset-Meldungen JETZT anhängen: on_param_changed leert
+    # debug_text bei jeder Widget-Änderung — ein früheres Anhängen würde
+    # vom Params-Loop verschluckt.
+    if hasattr(window, "debug_text") and window.debug_text:
+        for msg in preset_debug_messages:
+            window.debug_text.append(msg)
