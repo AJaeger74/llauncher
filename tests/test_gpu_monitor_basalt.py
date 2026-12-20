@@ -53,7 +53,9 @@ class FakeWindow:
     """Minimaler Window-Ersatz für Engine-/Port-Erkennung."""
 
     def __init__(self, exe="", model="", custom=""):
-        self.exe_combo = FakeCombo(exe)
+        # Es gibt keine Exe-Combo mehr — detect_engine leitet die Engine
+        # aus selected_executable (Name), selected_model und basalt_path ab.
+        self.selected_executable = exe
         self.selected_model = model
         self.custom_cmd_edit = FakeEdit(custom)
         self.param_sliders = {}

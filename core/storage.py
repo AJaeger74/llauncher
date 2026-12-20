@@ -181,7 +181,7 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window: llauncher Instanz
         preset: Dict mit Preset-Daten (llama_cpp_path, params, etc.)
     """
-    from engines.gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path, find_exe_by_name
+    from engines.gguf_utils import check_model_architecture, get_model_info as gguf_get_model_info, get_binary_path
     from engines.basalt_utils import read_model_context_length
 
     # Flag: verhindern dass on_model_selected() den Context-Size Slider überschreibt
@@ -220,16 +220,15 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window.model_directory = model_dir  # Internes Attribut aktualisieren
         window.model_line.setText(model_dir)
 
-    # Dropdowns neu füllen (benutzt jetzt das korrekte window.model_directory)
-    # Signale blockiert: on_exe_changed darf beim Preset-Load nicht
-    # dazwischenfunkt (der erste Combo-Eintrag würde sonst selected_executable
-    # in der Config überschreiben); die Preset-Eigen-Logik selektiert den
-    # Eintrag gleich darunter (blockiert) und refreshed die Cache-Typen selbst.
-    window.exe_combo.blockSignals(True)
-    try:
-        window.find_executables()
-    finally:
-        window.exe_combo.blockSignals(False)
+    # Engine-Anzeige + Cache-Typen + Panel auf das Preset nachziehen.
+    # Es gibt keine Combo-Auswahl mehr — die Engine folgt dem Preset
+    # (Modell-Endung/basalt_path/selected_exe; detect_engine). Das
+    # Preset-Exe wird direkt als selected_executable verankert.
+    preset_exe = preset.get("selected_exe")
+    if preset_exe:
+        window.selected_executable = preset_exe
+    if hasattr(window, "apply_engine_mode"):
+        window.apply_engine_mode()
     window.update_model_dropdown()
     
     # Preset -c Wert auslesen (für Slider-Maximum-Berechnung)
@@ -256,23 +255,12 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
     # weil der erste Aufruf mit nur dem llama_cpp_path-Verzeichnis (kein Binary) scheitert.
     # Der zweite Aufruf (nach Zeile ~220) macht das Parsing mit dem echten Executable-Pfad.
 
-    # Executable auswählen (voller Pfad oder nur Name)
-    selected_exe = preset.get("selected_exe")
-    if selected_exe:
-        exe_name = Path(selected_exe).name
-        idx = find_exe_by_name(window.exe_combo, exe_name)
-        if idx >= 0:
-            window.exe_combo.blockSignals(True)
-            try:
-                window.exe_combo.setCurrentIndex(idx)
-            finally:
-                window.exe_combo.blockSignals(False)
-    
-    # Nach dem Executable-Select: vollen Binary-Pfad konstruieren und cache-type --help parsen
-    # WICHTIG: Muss nach find_executables() erfolgen (Zeile 199), damit exe_combo populated ist
+    # Nach dem Engine-Mode-Refresh: vollen Binary-Pfad konstruieren und
+    # cache-type --help mit den Preset-Werten parsen.
     full_exe = None
 
     # 1. Versuche selected_exe aus dem Preset (voller Pfad)
+    selected_exe = preset.get("selected_exe")
     if selected_exe:
         full_exe = Path(selected_exe)
         if not full_exe.exists():
@@ -283,17 +271,12 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
             if not full_exe.exists():
                 full_exe = Path(window.llama_cpp_path) / "build" / "bin" / exe_name
 
-    # 2. Fallback: selected_exe nicht im Preset ODER Pfad-Auflösung fehlgeschlagen → exe_combo verwenden
+    # 2. Fallback: selected_exe nicht im Preset ODER Pfad-Auflösung
+    # fehlgeschlagen → engine-abhaengig auto-gelöstes Binary
     if full_exe is None or not full_exe.exists():
-        if hasattr(window, 'exe_combo') and window.exe_combo.count() > 0:
-            from engines.gguf_utils import combo_is_not_found, exe_display_name
-            selected_name = exe_display_name(window.exe_combo.currentText())
-            if selected_name and not combo_is_not_found(window.exe_combo):
-                full_exe = Path(window.llama_cpp_path) / selected_name
-                if not full_exe.exists():
-                    full_exe = Path(window.llama_cpp_path) / "build" / selected_name
-                if not full_exe.exists():
-                    full_exe = Path(window.llama_cpp_path) / "build" / "bin" / selected_name
+        resolved = get_binary_path(window)
+        if resolved:
+            full_exe = Path(resolved)
 
     if full_exe is not None and full_exe.exists() and hasattr(window, 'update_cache_type_options'):
         window.update_cache_type_options(str(full_exe.resolve()), preset_cache_values if preset_cache_values else None)

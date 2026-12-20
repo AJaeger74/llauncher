@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # Importiere GGUF-Utilities aus separater Datei
-from engines.gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, EXE_NOT_FOUND, combo_is_not_found, exe_display_name, add_exe_item, find_exe_by_name
+from engines.gguf_utils import get_cpu_count, format_size, read_gguf_tensor_count, read_gpu_vram, estimate_vram, get_vbr_degradation_info, get_binary_path
 from engines.help_parser import parse_cache_type_options
 from core.storage import (
     load_config, save_config, load_presets, save_presets,
@@ -123,6 +123,7 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
         self.selected_model: Optional[str] = None
         self.mmproj_path: Optional[str] = None
         self.basalt_path: Optional[str] = None  # Basalt-Binary oder -Root (config-Key `basalt_path`)
+        self.selected_executable: Optional[str] = None  # Aktives Engine-Exe (config-Key `selected_executable`; detect_engine leitet die Engine daraus ab)
         self.runner: Optional[ProcessRunner] = None
         self.bench_thread: Optional[QThread] = None  # dedicated thread for benchmarks
         self.gpu_monitor: Optional[GPUMonitor] = None
@@ -290,7 +291,10 @@ class llauncher(BenchmarkMixin, MonitoringMixin, ProcessMixin, ServerLogMixin,
         if runner is None or not runner.isRunning():
             return False
         cmd = getattr(runner, "cmd", "")
-        exe_path = str(Path(self.llama_cpp_path) / exe_display_name(self.exe_combo.currentText()))
+        # Engine-abhaengig geloestes Binary (detect_engine); Fallback:
+        # klassischer Pfad unter llama_cpp_path/build/bin.
+        exe_path = get_binary_path(self) or str(
+            Path(self.llama_cpp_path) / "build" / "bin" / "llama-server")
         # Simple check - if the executable part matches we assume it's the same run.
         return exe_path in cmd
 

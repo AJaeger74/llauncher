@@ -166,9 +166,12 @@ def main():
             check("selected_model auf Preset-Modell",
                   window.selected_model == str(model.resolve()),
                   f"{window.selected_model} != {model.resolve()}")
-            check("exe_combo waehlt llama-server",
-                  "llama-server" in window.exe_combo.currentText(),
-                  window.exe_combo.currentText())
+            check("engine_display zeigt llama-server",
+                  "llama-server" in window.engine_display.text(),
+                  window.engine_display.text())
+            check("selected_executable auf Preset-Exe",
+                  window.selected_executable == str(llama_dir / "llama-server"),
+                  str(window.selected_executable))
             check("mmproj_line gefuellt",
                   window.mmproj_line.text() == str(models_dir / "mmproj.gguf"),
                   window.mmproj_line.text())

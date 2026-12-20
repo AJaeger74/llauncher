@@ -157,10 +157,11 @@ def main():
 
     win.llama_cpp_path = str(WORK / "llama.cpp")
     win.exe_line.setText(win.llama_cpp_path)
-    win.exe_combo.blockSignals(True)
-    win.exe_combo.addItem("llama-server")
-    win.exe_combo.setCurrentText("llama-server")  # Placeholder ("...nicht gefunden") überspringen
-    win.exe_combo.blockSignals(False)
+    # Es gibt keine Exe-Combo mehr — Engine folgt detect_engine.
+    # llama-server ist der Default; apply_engine_mode fuellt Engine-Display
+    # und Cache-Typen aus dem gelosten Binary.
+    win.selected_executable = str(WORK / "llama.cpp" / "build" / "bin" / "llama-server")
+    win.apply_engine_mode()
     win.selected_model = "dummy-llama.gguf"
 
     # Frischen Start-Zustand erzwingen: beim Window-Init kann

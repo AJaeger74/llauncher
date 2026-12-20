@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 from core.i18n import gettext, translatable, t
 
 from core.storage import apply_preset, load_config, load_presets, save_presets
-from engines.gguf_utils import combo_is_not_found, exe_display_name, find_exe_by_name
+from engines.gguf_utils import get_binary_path
 from ui.preset_manager import show_preset_load_dialog, show_preset_save_dialog, show_preset_args as preset_show_args
 
 class PresetConfigMixin:
@@ -64,7 +64,6 @@ class PresetConfigMixin:
             self.model_directory,
             self.selected_model,
             self.mmproj_line,
-            self.exe_combo,
         )
         
         if not name:
@@ -89,10 +88,9 @@ class PresetConfigMixin:
             self.model_directory,
             self.selected_model,
             self.mmproj_line,
-            self.exe_combo,
         )
         
-              # Cache-Type Optionen nach Preset-Anwendung aktualisieren
+        # Cache-Type Optionen nach Preset-Anwendung aktualisieren
         selected_exec = preset.get("selected_exe") or preset.get("selected_executable")
         if selected_exec:
             exe_full_path = Path(selected_exec)
@@ -100,11 +98,11 @@ class PresetConfigMixin:
             if not exe_full_path.is_absolute():
                 exe_full_path = Path(self.llama_cpp_path) / exe_full_path
             self.update_cache_type_options(str(exe_full_path))
-        elif hasattr(self, 'exe_combo'):
-            # Fallback: aktuelles exe_combo für alte Presets ohne selected_exe
-            exe_name = exe_display_name(self.exe_combo.currentText()).strip()
-            if exe_name and not combo_is_not_found(self.exe_combo):
-                exe_full_path = str(Path(self.llama_cpp_path) / exe_name)
+        else:
+            # Fallback: Engine-abhaengig auto-gelöstes Binary (Es gibt
+            # keine Combo-Auswahl mehr — get_binary_path folgt detect_engine)
+            exe_full_path = get_binary_path(self)
+            if exe_full_path:
                 self.update_cache_type_options(exe_full_path)
 
     def load_config(self):
@@ -128,16 +126,13 @@ class PresetConfigMixin:
                 self.debug_text.append(t("msg_model_dir_loaded", model_dir=model_dir))
                 self.model_line.setText(model_dir)
             if selected_exec:
-                # Extrahiere nur den Dateinamen aus dem vollen Pfad für den Vergleich
-                exe_filename = Path(selected_exec).name
-                idx = find_exe_by_name(self.exe_combo, exe_filename)
-                if idx >= 0:
-                    self.exe_combo.setCurrentIndex(idx)
-                    # Cache-Type Optionen direkt aktualisieren (Signal vielleicht nicht ausgelöst)
-                    exe_full_path = str(Path(self.llama_cpp_path) / exe_filename)
-                    self.debug_text.append(f"=== Config-Load: Binary {exe_filename!r} ===")
-                    self.debug_text.append(f"{gettext('debug_path')} {exe_full_path}")
-                    self.update_cache_type_options(exe_full_path)
+                # Aktives Exe direkt aus der Config setzen (Es gibt keine
+                # Combo-Auswahl mehr): detect_engine leitet die Engine aus
+                # selected_executable ab; apply_engine_mode am Ende füllt
+                # Engine-Display, Cache-Typen und Panel.
+                self.selected_executable = selected_exec
+                self.debug_text.append(f"=== Config-Load: Binary {Path(selected_exec).name!r} ===")
+                self.debug_text.append(f"{gettext('debug_path')} {selected_exec}")
 
             if selected_model:
                 self.selected_model = selected_model

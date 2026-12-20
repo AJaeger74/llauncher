@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from engines.gguf_utils import get_binary_path, exe_display_name
+from engines.gguf_utils import get_binary_path, detect_engine, get_exe_version_info, format_exe_item
 
 
 # ---------------------------------------------------------------------------
@@ -111,25 +111,53 @@ BASELT_SAMPLING_MAP = {
 
 
 def is_basalt_model(window) -> bool:
-    """True, wenn das aktuell gewaehlte Modell/Executable zu Basalt gehoert.
+    """True, wenn die aktive Engine Basalt ist.
 
-    Erkennung ueber zwei Signale (EINES reicht):
-      - das gewaehlte Executable heisst "basalt" (exe_combo), oder
-      - der Modellpfad auf eine .basalt-Modelldatei endet.
+    Die Engine wird automatisch bestimmt (gguf_utils.detect_engine):
+    .basalt-Modell, selected_executable='basalt' oder gesetzter
+    basalt_path => Basalt, sonst llama-server. Es gibt keine manuelle
+    Combo-Auswahl mehr.
+    """
+    return detect_engine(window) == "basalt"
+
+
+def update_engine_display(window) -> None:
+    """Read-only-Label 'Engine' fuellen: <name> · <version> · built <datum>.
+
+    Der Text zeigt Name, Version und Build-Zeit der AKTUELLEN Engine
+    (detect_engine); die Binär-Auflösung läuft ueber resolve_basalt()
+    bzw. get_binary_path(). Volle --version-Ausgabe + Pfad landen als
+    Tooltip. Toleriert Test-Fenster ohne Label-Widget (getattr/try).
     """
     try:
-        exe = exe_display_name(window.exe_combo.currentText() or "").strip().lower()
-        if exe == "basalt":
-            return True
+        label = getattr(window, "engine_display", None)
+        if label is None:
+            return
+        engine = detect_engine(window)
+        if engine == "basalt":
+            name = "basalt"
+            binary = (resolve_basalt(window).get("binary") or "").strip()
+        else:
+            name = "llama-server"
+            binary = (get_binary_path(window) or "").strip()
+        info = get_exe_version_info(binary) if binary else {}
+        label.setText(format_exe_item(name, info))
+        tooltip_parts = []
+        if binary:
+            tooltip_parts.append(binary)
+        else:
+            # Binary nicht aufloesbar — Engine-Name steht trotzdem, der
+            # Tooltip weist darauf hin (uebersetzter Locale-Key).
+            try:
+                from core.i18n import I18nManager
+                tooltip_parts.append(I18nManager.get_instance().gettext("exe_not_found"))
+            except Exception:
+                tooltip_parts.append("engine binary not resolved")
+        if info.get("detail"):
+            tooltip_parts.append(info["detail"])
+        label.setToolTip("\n".join(tooltip_parts))
     except Exception:
         pass
-    try:
-        model = (getattr(window, "selected_model", "") or "").strip().lower()
-        if model.endswith(".basalt"):
-            return True
-    except Exception:
-        pass
-    return False
 
 
 def _get_context_size(window):
@@ -259,6 +287,10 @@ def update_engine_param_ui(window) -> None:
                         exe_line.setText(str(getattr(window, "llama_cpp_path", "") or ""))
                 except Exception:
                     pass
+        # 4) Engine-Display-Label (Name · Version · Build-Zeit) mitziehen —
+        #    update_engine_param_ui ist der zentrale Aufrufpunkt bei jedem
+        #    Engine-/Modell-Wechsel, damit das read-only Label nie veraltet.
+        update_engine_display(window)
     except Exception:
         pass
 
@@ -527,8 +559,6 @@ def get_current_args(window) -> list:
     Returns:
         list: Kommandozeilen-Parameter als String-Liste
     """
-    exe_name = exe_display_name(window.exe_combo.currentText())
-
     if is_basalt_model(window):
         # Basalt-Engine: `basalt serve MODEL.basalt [--python PY]`.
         # Das Modell ist ein POSITIONALES Argument — weder `-m` (llama.cpp)
@@ -558,8 +588,11 @@ def get_current_args(window) -> list:
         return args
 
     # llama.cpp-Engine: Binary + `-m <modell>` (bisheriges Verhalten).
+    # get_binary_path() loest das llama-server-Binary auf (selected_executable
+    # bzw. exe_line/llama_cpp_path-Suche); der Fallback konstruiert den
+    # klassischen Pfad unter build/bin/.
     binary = get_binary_path(window)
-    args = [binary or str(Path(window.llama_cpp_path) / "build" / "bin" / exe_name)]
+    args = [binary or str(Path(window.llama_cpp_path) / "build" / "bin" / "llama-server")]
     # Modell-Pfad (nur einmal!)
     if window.selected_model:
         args.extend(["-m", window.selected_model])

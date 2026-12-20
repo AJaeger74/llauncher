@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 from core.i18n import gettext, translatable, t
 
 from core.storage import load_config, save_config
-from engines.gguf_utils import EXE_NOT_FOUND, add_exe_item, combo_is_not_found, exe_display_name, find_exe_by_name
+from engines.gguf_utils import get_binary_path
 from engines.help_parser import parse_cache_type_options
 from runtime.process_runner import ProcessRunner
 
@@ -551,12 +551,24 @@ class ProcessMixin:
                     self.llama_cpp_path = norm
                     save_config({"llama_cpp_path": norm})
 
-        # exe_combo mit frischer Version-/Build-Zeit neu fuellen und die
-        # adoptierte Engine wieder anwaehlen. Der Helper setzt auch
-        # Cache-Typen + Engine-Panel fuer die resultierende Auswahl.
-        is_basalt = bool(model_path) and \
-            str(model_path).lower().endswith('.basalt')
-        self._refresh_exe_combo("basalt" if is_basalt else "llama-server")
+        # Adoptierte Engine als aktives Exe verankern (Es gibt keine
+        # Combo mehr): selected_executable setzen, danach Engine-Display,
+        # Cache-Typen und Engine-Panel nachziehen (apply_engine_mode).
+        if exe_path:
+            is_basalt = bool(model_path) and \
+                str(model_path).lower().endswith('.basalt')
+            if is_basalt:
+                # Basalt-Server: exe_path ist das Venv-Python — das
+                # Engine-Binary ist <root>/bin/basalt (resolve_basalt
+                # nutzt den von read_and_apply_running_args gesetzten
+                # basalt_path).
+                from engines.command_builder import resolve_basalt
+                basalt_bin = resolve_basalt(self).get("binary") or exe_path
+                self.set_selected_executable(basalt_bin)
+            else:
+                self.set_selected_executable(exe_path)
+        else:
+            self.apply_engine_mode()
         
      # Externe Parameter anzeigen (nicht in APP verwaltet) – nur wenn es welche gibt
         if external_args and len(external_args) > 0:
@@ -601,195 +613,68 @@ class ProcessMixin:
         except Exception as e:
             self.debug_text.append(gettext("msg_process_check_failed").format(error=e))
 
-    def find_executables(self):
-        exe_dir = Path(self.llama_cpp_path)
-        if not exe_dir.exists():
-            self.exe_combo.clear()
-            # Anzeigetext uebersetzt, stabiler Marker in itemData (EXE_NOT_FOUND)
-            self.exe_combo.addItem(gettext("exe_not_found"), EXE_NOT_FOUND)
-            self._add_basalt_executable()
-            return
+    def refresh_engine_display(self):
+        """Read-only-Engine-Anzeige aktualisieren.
 
-        import sys
-        print(f"[EXE-DEBUG] find_executables: exe_dir={exe_dir}", file=sys.stderr)
-        
-        # Show build directory structure
-        build_dir = exe_dir / "build"
-        if build_dir.exists():
-            print(f"[EXE-DEBUG] === Build directory found: {build_dir} ===", file=sys.stderr)
-            try:
-                build_files = sorted([f.name for f in build_dir.iterdir() if f.is_file()])
-                print(f"[EXE-DEBUG]   Build dir files ({len(build_files)}): {build_files[:20]}{'...' if len(build_files) > 20 else ''}", file=sys.stderr)
-                build_bin = build_dir / "bin"
-                if build_bin.exists():
-                    build_bin_files = sorted([f.name for f in build_bin.iterdir() if f.is_file()])
-                    print(f"[EXE-DEBUG]   Build/bin files ({len(build_bin_files)})", file=sys.stderr)
-                else:
-                    print(f"[EXE-DEBUG]   Build/bin does NOT exist", file=sys.stderr)
-            except PermissionError:
-                print(f"[EXE-DEBUG]   Permission denied: {build_dir}", file=sys.stderr)
-        else:
-            print(f"[EXE-DEBUG] === No build directory at {build_dir} ===", file=sys.stderr)
-        
-        executables = set()
-        # Check root, build/, and build/bin/ subdirectories
-        for search_dir in [exe_dir, exe_dir / "build", exe_dir / "build" / "bin"]:
-            print(f"[EXE-DEBUG]   checking {search_dir} exists={search_dir.exists()} is_dir={search_dir.is_dir()}", file=sys.stderr)
-            if search_dir.exists() and search_dir.is_dir():
-                try:
-                    for f in search_dir.iterdir():
-                        if f.is_file() and f.name == "llama-server":
-                            executables.add(f.name)
-                except PermissionError:
-                    print(f"[EXE-DEBUG] Keine Leserechte: {search_dir}", file=sys.stderr)
-
-        self.exe_combo.clear()
-        for name in sorted(executables):
-            # Find full path in search order (root, build/, build/bin/)
-            for search_dir in [exe_dir, exe_dir / "build", exe_dir / "build" / "bin"]:
-                exe_path = search_dir / name
-                if exe_path.exists():
-                    add_exe_item(self.exe_combo, name, exe_path=str(exe_path))
-                    break
-            else:
-                add_exe_item(self.exe_combo, name)
-        self._add_basalt_executable()
-
-    def _add_basalt_executable(self):
-        """Basalt-Binary aus dem Basalt-Root unter 'Detected executables'
-        auffuehren (eigener Root — liegt nicht unter llama_cpp_path).
-
-        is_basalt_model() erkennt das Executable 'basalt' und schaltet damit
-        das Parameter-Panel auf Basalt um; itemData traegt den volle Pfad.
+        Zeigt Name, Version und Build-Zeit der AKTUILLEN Engine
+        (detect_engine: .basalt-Modell / selected_executable /
+        basalt_path => Basalt, sonst llama-server) als
+        '<name> · <version> · built <datum>' ins Label
+        window.engine_display; der volle --version-Text plus Binary-Pfad
+        dient als Tooltip. Es gibt keine Auswahl mehr — die Engine
+        folgt Modell, Config und Adoption.
         """
         try:
-            from engines.command_builder import basalt_display_root
-            root = basalt_display_root(self)
-        except Exception:
-            root = ""
-        if not root:
-            return
-        if find_exe_by_name(self.exe_combo, "basalt") >= 0:
-            return
-        basalt_bin = Path(root) / "bin" / "basalt"
-        if basalt_bin.is_file():
-            add_exe_item(self.exe_combo, "basalt", exe_path=str(basalt_bin))
-
-    def _refresh_exe_combo(self, select_engine: "str | None" = None):
-        """Detected-executables-Combo neu fuellen (inkl. Version/Build-Zeit)
-        und optional eine Engine als Auswahl setzen.
-
-        Signale sind blockiert, damit on_exe_changed waehrend des Refreshs
-        nicht dazwischenfunkt; Cache-Typ-Optionen und Engine-Panel werden
-        fuer die resultierende Auswahl danach nachgezogen. select_engine:
-        "basalt" / "llama-server" / None (erste verfuegbare Wahl).
-        """
-        try:
-            self.exe_combo.blockSignals(True)
-            try:
-                self.find_executables()
-                idx = (find_exe_by_name(self.exe_combo, select_engine)
-                       if select_engine else -1)
-                if idx < 0 and self.exe_combo.count() > 0:
-                    idx = 0
-                if idx >= 0:
-                    self.exe_combo.setCurrentIndex(idx)
-            finally:
-                self.exe_combo.blockSignals(False)
+            from engines.command_builder import update_engine_display
+            update_engine_display(self)
         except Exception as e:
             try:
-                self.debug_text.append(f"⚠ exe_combo-Refresh fehlgeschlagen: {e}")
+                self.debug_text.append(f"⚠ Engine-Display-Update fehlgeschlagen: {e}")
             except Exception:
                 pass
-        # Cache-Typen + Engine-UI fuer die resultierende Auswahl nachziehen,
-        # da blockSignals on_exe_changed unterdrueckt hat.
-        self._sync_exe_dependent_ui()
 
-    def _sync_exe_dependent_ui(self):
-        """Cache-Typ-Optionen + Engine-Panel fuer das aktuell gewaehlte
-        Executable aktualisieren (Pfad kommt aus dem Combo-itemData)."""
+    def set_selected_executable(self, exe_path: str, persist: bool = True):
+        """Aktives Exe setzen (Engine-Wechsel ohne Combo).
+
+        Setzt window.selected_executable — detect_engine leitet daraus
+        die Engine ab — und schreibt bei persist=True den config-Key
+        selected_executable. Danach werden Engine-Display, Cache-Typen
+        und Engine-Panel nachgezogen.
+        """
+        self.selected_executable = str(exe_path)
+        if persist:
+            try:
+                save_config({"selected_executable": str(exe_path)})
+            except Exception as e:
+                try:
+                    self.debug_text.append(f"⚠ selected_executable speichern fehlgeschlagen: {e}")
+                except Exception:
+                    pass
+        self.apply_engine_mode()
+
+    def apply_engine_mode(self):
+        """Engine-abhaengige UI nach einer Engine-Aenderung aktualisieren.
+
+        Aufrufpunkt fuer jeden Wechsel (Modell-Auswahl, Config-Load,
+        Prozess-Adoption, Fork-/Basalt-Manager): Engine-Display-Label,
+        Cache-Typ-Optionen aus dem gelosten Binary und das
+        Parameter-Panel (Labels/Sichtbarkeit/Verzeichnis-Feld).
+        """
+        # Engine-Display (Name · Version · Build-Zeit)
+        self.refresh_engine_display()
+        # Cache-Typ-Optionen aus dem aktiven Binary parsen
         try:
-            if (self.exe_combo.count() > 0
-                    and not combo_is_not_found(self.exe_combo)):
-                exe_path = self.exe_combo.itemData(
-                    self.exe_combo.currentIndex(),
-                    role=Qt.ItemDataRole.UserRole)
-                if exe_path and Path(exe_path).is_file():
-                    self.update_cache_type_options(str(exe_path))
+            exe_path = get_binary_path(self)
+            if exe_path and Path(exe_path).is_file():
+                self.update_cache_type_options(str(exe_path))
         except Exception:
             pass
+        # Parameter-Panel an die Engine anpassen (Labels + Sichtbarkeit)
         try:
             from engines.command_builder import update_engine_param_ui
             update_engine_param_ui(self)
         except Exception:
             pass
-
-    def on_exe_changed(self, name: str):
-        # Guard: Signal kann mit leerem String feuern beim ersten Mal
-        if not name or name == "":
-            return
-        # Signal traegt den (ggf. angereicherten) Anzeigetext — interne
-        # Logik arbeitet mit dem klaren Namen.
-        name = exe_display_name(name)
-        # Guard: Placeholder-Eintrag (keine Engine gefunden) ist keine
-        # echte Auswahl — sonst landet ein Fantasie-Pfad in der Config.
-        # Der Anzeigetext ist uebersetzt, daher der stable Check ueber den
-        # Marker in itemData (bzw. den Marker direkt bei programmatischem
-        # Aufruf).
-        if name == EXE_NOT_FOUND or combo_is_not_found(self.exe_combo):
-            return
-        
-        import sys
-        # exe_line ist die autoritative Quelle (von _switch_to_fork oder browse_llama_dir gesetzt)
-        exe_full_path = None
-        if hasattr(self, 'exe_line') and self.exe_line.text():
-            candidate = Path(self.exe_line.text())
-            if candidate.exists() and candidate.is_file():
-                exe_full_path = candidate
-                print(f"[EXE-CHANGE] exe_line ist Datei: {exe_full_path}", file=sys.stderr)
-            else:
-                print(f"[EXE-CHANGE] exe_line ist kein File: {candidate} (exists={candidate.exists()}, is_file={candidate.is_file()})", file=sys.stderr)
-        
-        if exe_full_path is None:
-            # itemData des Combo-Eintrags: voller Pfad aus find_executables
-            # (llama-server ggf. unter build/bin/, basalt unter <root>/bin/ —
-            # liegt NICHT unter llama_cpp_path, daher dort sonst nicht findbar)
-            try:
-                from PyQt6.QtCore import Qt
-                user_path = self.exe_combo.itemData(
-                    self.exe_combo.currentIndex(),
-                    role=Qt.ItemDataRole.UserRole)
-                if user_path and Path(user_path).is_file():
-                    exe_full_path = Path(user_path)
-                    print(f"[EXE-CHANGE] itemData: {exe_full_path}", file=sys.stderr)
-            except Exception as e:
-                print(f"[EXE-CHANGE] itemData-Fehler: {e}", file=sys.stderr)
-        
-        if exe_full_path is None:
-            # Fallback: konstruiere Pfad aus llama_cpp_path
-            exe_full_path = Path(self.llama_cpp_path) / name
-            print(f"[EXE-CHANGE] Fallback: {exe_full_path}", file=sys.stderr)
-            # Check build/, then build/bin/
-            build_dir = Path(self.llama_cpp_path) / "build" / name
-            build_bin = Path(self.llama_cpp_path) / "build" / "bin" / name
-            if build_dir.exists():
-                exe_full_path = build_dir
-                print(f"[EXE-CHANGE] build/ existiert: {exe_full_path}", file=sys.stderr)
-            elif build_bin.exists():
-                exe_full_path = build_bin
-                print(f"[EXE-CHANGE] build/bin/ existiert: {exe_full_path}", file=sys.stderr)
-        
-        save_config({
-            "llama_cpp_path": self.llama_cpp_path,
-            "selected_executable": str(exe_full_path),  # Key muss mit load_config() übereinstimmen
-        })
-        
-        # Cache-Type Optionen immer aktualisieren
-        self.update_cache_type_options(str(exe_full_path))
-        
-        # Parameter-Panel an die Engine anpassen (Labels + Sichtbarkeit)
-        from engines.command_builder import update_engine_param_ui
-        update_engine_param_ui(self)
 
     def update_cache_type_options(self, binary_path: str, preset_values: dict = None):
         """
@@ -873,9 +758,10 @@ class ProcessMixin:
                     self.basalt_path = path
                     save_config({"basalt_path": path})
                     self.exe_line.setText(path)
-                    # Detected executables mit dem neuen Basalt-Root
-                    # aktualisieren und die basalt-Engine anwaehlen.
-                    self._refresh_exe_combo("basalt")
+                    # Engine-Display, Cache-Typen und Engine-Panel auf den
+                    # neuen Basalt-Root nachziehen (detect_engine erkennt
+                    # den gesetzten basalt_path als Basalt-Engine).
+                    self.apply_engine_mode()
                     self.on_param_changed()
             return
         dialog = QFileDialog(self, gettext("dlg_select_llamacpp_dir"), self.llama_cpp_path)
@@ -887,10 +773,9 @@ class ProcessMixin:
                 self.exe_line.setText(path)
                 self.llama_cpp_path = path
                 save_config({"llama_cpp_path": path})
-                # Detected executables mit dem neuen Verzeichnis
-                # aktualisieren und die llama-server-Engine anwaehlen;
-                # Cache-Typen und Engine-Panel zieht der Helper nach.
-                self._refresh_exe_combo("llama-server")
+                # Engine-Display, Cache-Typen und Engine-Panel auf das
+                # neue Verzeichnis nachziehen (Default-Engine llama-server).
+                self.apply_engine_mode()
 
     def browse_model_dir(self):
         dialog = QFileDialog(self, gettext("dlg_select_model_dir"), self.model_directory)

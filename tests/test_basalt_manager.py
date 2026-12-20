@@ -738,9 +738,8 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.addCleanup(self.dlg.close)
         self.dlg.target_dir = self.install
 
-    def _combo_texts(self):
-        return [self.window.exe_combo.itemText(i)
-                for i in range(self.window.exe_combo.count())]
+    def _engine_display_text(self):
+        return self.window.engine_display.text()
 
     def _teardown_window(self):
         """Tailer + Timer stoppen VOR dem Zerstören des Fensters — ein
@@ -762,31 +761,37 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.window.close()
         self.app.processEvents()
 
-    # --- find_executables: basalt unter 'Detected executables' ---
+    # --- Engine-Erkennung: basalt bei gesetztem basalt_path ---
 
-    def test_find_executables_includes_basalt(self):
-        from PyQt6.QtCore import Qt
-        from engines.gguf_utils import find_exe_by_name
+    def test_detect_engine_basalt_with_basalt_path(self):
+        from engines.gguf_utils import detect_engine
         self.window.basalt_path = str(self.install)
-        self.window.find_executables()
-        idx = find_exe_by_name(self.window.exe_combo, 'basalt')
-        self.assertGreaterEqual(idx, 0, self._combo_texts())
-        self.assertEqual(
-            self.window.exe_combo.itemData(idx, role=Qt.ItemDataRole.UserRole),
-            self.basalt_bin)
+        self.window.apply_engine_mode()
+        self.assertEqual(detect_engine(self.window), 'basalt')
+        # Das Display zeigt die Basalt-Engine
+        self.assertTrue(self._engine_display_text().startswith('basalt'),
+                        self._engine_display_text())
 
-    def test_find_executables_without_basalt_root(self):
+    def test_detect_engine_default_is_llama_server(self):
+        from engines.gguf_utils import detect_engine
         self.window.basalt_path = None
         self.window.selected_model = ''
-        self.window.find_executables()
-        self.assertNotIn('basalt', self._combo_texts())
+        self.window.selected_executable = None
+        self.assertEqual(detect_engine(self.window), 'llama-server')
 
-    def test_find_executables_missing_binary(self):
-        empty = self.home / 'kein-bin'
-        empty.mkdir()
-        self.window.basalt_path = str(empty)
-        self.window.find_executables()
-        self.assertNotIn('basalt', self._combo_texts())
+    def test_detect_engine_basalt_model_suffix(self):
+        from engines.gguf_utils import detect_engine
+        self.window.selected_model = '/x/models/Qwen4.basalt'
+        self.assertEqual(detect_engine(self.window), 'basalt')
+
+    def test_detect_engine_selected_executable_name(self):
+        from engines.gguf_utils import detect_engine
+        self.window.selected_model = ''
+        self.window.basalt_path = None
+        self.window.selected_executable = str(self.install / 'bin' / 'basalt')
+        self.assertEqual(detect_engine(self.window), 'basalt')
+        self.window.selected_executable = '/opt/llama.cpp/build/bin/llama-server'
+        self.assertEqual(detect_engine(self.window), 'llama-server')
 
     # --- Übernahme-Flow (_switch_to_basalt) ---
 
@@ -797,11 +802,11 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertEqual(cfg.get('basalt_path'), str(self.install))
         self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
 
-    def test_switch_selects_basalt_in_combo(self):
-        from engines.gguf_utils import exe_display_name
+    def test_switch_selects_basalt_engine(self):
+        from engines.gguf_utils import exe_display_name, detect_engine
         self.dlg._switch_to_basalt()
-        self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
-                         'basalt', self._combo_texts())
+        self.assertEqual(detect_engine(self.window), 'basalt')
+        self.assertEqual(exe_display_name(self._engine_display_text()), 'basalt')
 
     def test_switch_switches_panel_to_basalt_mode(self):
         from engines.command_builder import is_basalt_model
@@ -821,11 +826,11 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
         self.assertTrue(rows['-c']['label'].isVisible())
 
     def test_switch_via_question_yes(self):
-        from engines.gguf_utils import exe_display_name
+        from engines.gguf_utils import exe_display_name, detect_engine
         with patch.object(basalt_manager, '_ask_question', return_value=True):
             self.dlg._ask_set_path()
-        self.assertEqual(exe_display_name(self.window.exe_combo.currentText()),
-                         'basalt')
+        self.assertEqual(detect_engine(self.window), 'basalt')
+        self.assertEqual(exe_display_name(self._engine_display_text()), 'basalt')
 
     def test_switch_via_question_no_leaves_state(self):
         with patch.object(basalt_manager, '_ask_question', return_value=False):
@@ -836,39 +841,41 @@ class BasaltSwitchTests(_HomePatchMixin, unittest.TestCase):
             cfg = json.loads(cfg_path.read_text())
             self.assertNotIn('basalt_path', cfg)
 
-    # --- Combo-Signale: manueller Exe-Wechsel muss wirken ---
+    # --- Engine-Wechsel ohne Combo: set_selected_executable ---
 
-    def test_startup_leaves_combo_signals_unblocked(self):
-        # Der Startup-Block um find_executables() muss die Signale
-        # wieder freigeben — sonst ist on_exe_changed fuer immer tot.
-        self.assertFalse(self.window.exe_combo.signalsBlocked())
+    def test_engine_display_is_populated_at_startup(self):
+        # Das Engine-Display-Label muss beim Start gefuellt sein
+        # (apply_engine_mode laeuft im Startup-Block).
+        self.assertTrue(self._engine_display_text(),
+                        'engine_display ist leer — apply_engine_mode lief nicht')
 
-    def test_manual_exe_change_fires_on_exe_changed(self):
+    def test_set_selected_executable_updates_config_and_engine(self):
         from engines.command_builder import is_basalt_model
-        from engines.gguf_utils import find_exe_by_name
-        self.window.basalt_path = str(self.install)
-        self.window.find_executables()
-        # Manuelle Auswahl (wie ein User-Klick in der Combo)
-        idx = find_exe_by_name(self.window.exe_combo, 'basalt')
-        self.assertGreaterEqual(idx, 0, self._combo_texts())
-        self.window.exe_combo.setCurrentIndex(idx)
+        self.window.set_selected_executable(self.basalt_bin)
         self.app.processEvents()
-        # on_exe_changed hat gefeuert: Config + Basalt-Modus
+        # Config wurde gespeichert
         cfg_path = self.home / '.llauncher' / 'config.json'
-        self.assertTrue(cfg_path.exists(), 'on_exe_changed hat nicht gespeichert')
+        self.assertTrue(cfg_path.exists(), 'set_selected_executable hat nicht gespeichert')
         cfg = json.loads(cfg_path.read_text())
         self.assertEqual(cfg.get('selected_executable'), self.basalt_bin)
+        # Engine-Erkennung + Basalt-Modus folgen
         self.assertTrue(is_basalt_model(self.window))
+        self.assertTrue(self._engine_display_text().startswith('basalt'),
+                        self._engine_display_text())
 
-    def test_placeholder_selection_does_not_save_config(self):
-        # Der Placeholder-Eintrag ist keine echte Auswahl — kein Config-Save.
-        # Der Eintrag traegt den stabilen Marker (Anzeigetext ist uebersetzt).
-        from engines.gguf_utils import EXE_NOT_FOUND
-        self.window.on_exe_changed(EXE_NOT_FOUND)
+    def test_set_selected_executable_without_persist(self):
+        # persist=False darf keinen Config-Save ausloesen
         cfg_path = self.home / '.llauncher' / 'config.json'
-        if cfg_path.exists():
-            cfg = json.loads(cfg_path.read_text())
-            self.assertNotIn('selected_executable', cfg)
+        before = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+        self.window.set_selected_executable('/opt/llama.cpp/build/bin/llama-server',
+                                            persist=False)
+        self.app.processEvents()
+        after = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+        self.assertEqual(after.get('selected_executable'),
+                         before.get('selected_executable'))
+        # Der Window-Zustand ist trotzdem gesetzt
+        self.assertEqual(self.window.selected_executable,
+                         '/opt/llama.cpp/build/bin/llama-server')
 
 
 if __name__ == '__main__':

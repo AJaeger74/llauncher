@@ -39,7 +39,7 @@ from ui.fork_manager import (
     GitCloneWorker, GitPullWorker, BuildWorker,
     _ask_question, DARK_THEME, LIGHT_THEME,
 )
-from engines.gguf_utils import find_exe_by_name
+from engines.gguf_utils import detect_engine
 
 try:
     from core.i18n import I18nManager
@@ -801,12 +801,12 @@ class BasaltManagerDialog(QDialog):
         """Die neue Installation im Hauptfenster aktivschalten.
 
         1. basalt_path + selected_executable in config.json schreiben,
-        2. 'Detected executables' neu scannen (find_executables nimmt das
-           basalt-Binary aus dem Root auf) und 'basalt' selektieren —
-           signal-blockiert, damit on_exe_changed nicht mit einem
-           falschen Pfad speichert,
+        2. das basalt-Binary als aktives Exe verankern — Es gibt keine
+           Combo-Auswahl mehr; set_selected_executable setzt
+           selected_executable (detect_engine leitet daraus Basalt ab)
+           und refresht Engine-Display, Cache-Typen und Panel,
         3. update_engine_param_ui: Labels/Zeilen/Header/Verzeichnis-Feld
-           auf Basalt umschalten (is_basalt_model erkennt 'basalt').
+           auf Basalt umschalten.
         """
         root = str(self.target_dir)
         basalt_bin = str(Path(root) / "bin" / "basalt")
@@ -823,19 +823,16 @@ class BasaltManagerDialog(QDialog):
         except Exception as e:
             self._dump_to_debug(f"[BASALT] save_config fehlgeschlagen: {e}")
 
+        # Aktives Exe auf das frisch gebundene basalt-Binary setzen und
+        # Engine-Display/Cache-Typen/Panel nachziehen (detect_engine
+        # erkennt selected_executable='.../basalt' als Basalt-Engine).
         try:
-            combo = getattr(parent, "exe_combo", None)
-            if combo is not None and hasattr(parent, "find_executables"):
-                combo.blockSignals(True)
-                try:
-                    parent.find_executables()
-                    idx = find_exe_by_name(combo, "basalt")
-                    if idx >= 0:
-                        combo.setCurrentIndex(idx)
-                finally:
-                    combo.blockSignals(False)
+            if hasattr(parent, "set_selected_executable"):
+                parent.set_selected_executable(basalt_bin)
+            elif hasattr(parent, "apply_engine_mode"):
+                parent.apply_engine_mode()
         except Exception as e:
-            self._dump_to_debug(f"[BASALT] exe_combo aktualisieren fehlgeschlagen: {e}")
+            self._dump_to_debug(f"[BASALT] Engine-Update fehlgeschlagen: {e}")
 
         try:
             from engines.command_builder import update_engine_param_ui

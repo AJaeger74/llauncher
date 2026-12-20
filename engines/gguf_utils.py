@@ -685,27 +685,9 @@ KNOWN_LLAMA_ARCHITECTURES = {
 }
 
 
-# Stabiler Marker fuer den Combo-Eintrag "keine Engine gefunden". Der
-# Anzeigetext des Eintrags ist uebersetzt (Locale-Key exe_not_found);
-# interne Checks vergleichen itemData gegen diese Konstante, niemals gegen
-# den Anzeigetext.
-EXE_NOT_FOUND = "__engine_not_found__"
-
-
-def combo_is_not_found(combo) -> bool:
-    """True, wenn der aktuelle Combo-Eintrag der Engine-nicht-gefunden-
-    Marker ist (itemData-Vergleich; der Anzeigetext ist uebersetzt)."""
-    if combo is None:
-        return False
-    try:
-        return combo.currentData() == EXE_NOT_FOUND
-    except Exception:
-        return False
-
-
 # Trennzeichen fuer angereicherte Executable-Anzeigetexte. exe_display_name()
 # schneidet davor ab, damit die klare Engine-Name-Logik ("basalt",
-# "llama-server") unveraendert bleibt, obwohl die Combo auch Eintraege wie
+# "llama-server") unveraendert bleibt, obwohl die Anzeige auch Texte wie
 # "basalt · 0.8.0 · built 2026-12-18 12:00" zeigt.
 EXE_INFO_SEP = " · "
 
@@ -725,7 +707,7 @@ def get_exe_version_info(exe_path) -> dict:
 
     Returns:
         dict: version (str|None), build_time (str|None), detail (str, Rohtext
-        für den Combo-Tooltip).
+        für den Display-Tooltip).
     """
     if not exe_path:
         return {"version": None, "build_time": None, "detail": ""}
@@ -779,15 +761,48 @@ def get_exe_version_info(exe_path) -> dict:
 
 
 def exe_display_name(text) -> str:
-    """Klarer Executable-Name aus (ggf. angereichertem) Combo-Item-Text.
+    """Klarer Executable-Name aus (ggf. angereichertem) Anzeigetext.
 
     Angereichert ist der Text als '<name> · <version> · built <datum>';
     zurück kommt der Teil vor dem ersten Trennzeichen. Nackte Namen
-    ('basalt') bleiben unverändert — so funktioniert die Name-Logik für
-    sowohl von add_exe_item() erzeugte als auch direkt per addItem()
-    gesetzte Einträge.
+    ('basalt') bleiben unverändert.
     """
     return (text or "").split(EXE_INFO_SEP)[0].strip()
+
+
+def detect_engine(window) -> str:
+    """Aktive Engine automatisch bestimmen: 'basalt' oder 'llama-server'.
+
+    Es gibt keine manuelle Exe-Auswahl mehr — die Engine wird aus dem
+    Window-Zustand abgeleitet (Priorität):
+      1. gewähltes Modell endet auf .basalt  -> basalt
+      2. selected_executable (config/Adoption) -> Name entscheidet
+      3. basalt_path (config/Adoption) gesetzt -> basalt
+      4. sonst -> llama-server (Default)
+
+    Engine-Wechsel laufen ueber Modell-Auswahl, Config-Load, Prozess-
+    Adoption und die Fork-/Basalt-Manager, die selected_executable bzw.
+    basalt_path setzen. Toleriert Test-Fakes ohne die Attribute
+    (getattr-Defaults).
+    """
+    try:
+        model = (getattr(window, "selected_model", "") or "").strip().lower()
+        if model.endswith(".basalt"):
+            return "basalt"
+    except Exception:
+        pass
+    try:
+        sel = str(getattr(window, "selected_executable", "") or "").strip()
+        if sel:
+            return "basalt" if Path(sel).name.lower() == "basalt" else "llama-server"
+    except Exception:
+        pass
+    try:
+        if getattr(window, "basalt_path", None):
+            return "basalt"
+    except Exception:
+        pass
+    return "llama-server"
 
 
 def _default_built_label() -> str:
@@ -809,7 +824,7 @@ def _default_built_label() -> str:
 
 
 def format_exe_item(name: str, info: dict, built_label: str | None = None) -> str:
-    """Combo-Item-Text aus Name + Versions-Infos (fehlende Teile entfallen).
+    """Engine-Display-Text aus Name + Versions-Infos (fehlende Teile entfallen).
 
     built_label: Wort vor der Build-Zeit. None -> per _default_built_label()
     aus der eingestellten Sprache aufloesen (Fallback 'built'). Aufrufer
@@ -826,62 +841,29 @@ def format_exe_item(name: str, info: dict, built_label: str | None = None) -> st
     return EXE_INFO_SEP.join(parts)
 
 
-def add_exe_item(combo, name: str, exe_path=None, data=None,
-                 built_label: str | None = None):
-    """Engine-Executable als angereicherten Combo-Eintrag hinzufügen.
-
-    Anzeigetext: '<name> · <version> · <built_label> <build_time>' (nur die
-    Teile, die beschafft werden konnten). itemData (UserRole) trägt
-    exe_path bzw. data für die Binär-Auflösung; der volle --version-Text
-    landet als Tooltip. Gibt den Index des neuen Eintrags zurück.
-    """
-    if exe_path:
-        info = get_exe_version_info(exe_path)
-        item_data = str(exe_path)
-    else:
-        info = {"version": None, "build_time": None, "detail": ""}
-        item_data = data
-    combo.addItem(format_exe_item(name, info, built_label=built_label),
-                  item_data)
-    idx = combo.count() - 1
-    if info.get("detail"):
-        try:
-            # Qt.ItemDataRole.ToolTipRole == 3 (stabil seit Qt4) — Role-Wert
-            # direkt verwenden, damit gguf_utils PyQt-frei bleibt.
-            combo.setItemData(idx, info["detail"], 3)
-        except Exception:
-            pass
-    return idx
-
-
-def find_exe_by_name(combo, name: str) -> int:
-    """Index des Combo-Eintrags mit diesem klaren Namen (-1 wenn nicht gefunden).
-
-    Vergleicht über exe_display_name(), damit angereicherte Anzeigetexte noch
-    über den kurzen Namen ('basalt') auffindbar sind — ersetzt findText() für
-    die exe_combo.
-    """
-    if combo is None:
-        return -1
-    try:
-        for i in range(combo.count()):
-            if exe_display_name(combo.itemText(i)) == name:
-                return i
-    except Exception:
-        return -1
-    return -1
-
-
 def get_binary_path(window) -> str | None:
-    """Resolve the configured llama-server binary path from the main window.
+    """Resolve the active engine binary path from the main window.
+
+    Engine comes from detect_engine(): basalt resolves via
+    resolve_basalt() (lazy import — command_builder imports this module);
+    llama-server prefers an existing selected_executable, then exe_line,
+    then a search under llama_cpp_path (build/bin, build, root).
 
     Returns the full path or None if not available.
     """
     try:
-        exe_name = exe_display_name(window.exe_combo.currentText())
-        if not exe_name or combo_is_not_found(window.exe_combo):
-            return None
-        cpp_path = window.llama_cpp_path
+        engine = detect_engine(window)
+        if engine == "basalt":
+            from engines.command_builder import resolve_basalt
+            binary = (resolve_basalt(window).get("binary") or "").strip()
+            return binary or None
+
+        exe_name = "llama-server"
+        cpp_path = getattr(window, "llama_cpp_path", "") or ""
+        # Configured/adopted executable first, if it exists on disk
+        sel = str(getattr(window, "selected_executable", "") or "").strip()
+        if sel and Path(sel).is_file():
+            return sel
         # Try exe_line first (set by fork switch or browse)
         if hasattr(window, 'exe_line') and window.exe_line.text():
             candidate = Path(window.exe_line.text())

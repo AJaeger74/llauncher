@@ -74,12 +74,14 @@ def main():
             # The isolated temp home has no llama.cpp checkout. Mirror the
             # darwin self-heal (llauncher __init__) on every platform: point
             # the launcher at the llama-server found on PATH, like a real
-            # user's setup. Without this the exe combo holds the sentinel
-            # entry (EXE_NOT_FOUND marker in itemData, displayed via the
-            # translated exe_not_found key) and get_current_args() builds a
-            # garbage path from it (build/bin/<sentinel text>).
+            # user's setup. There is no exe combo anymore — the engine is
+            # auto-detected (detect_engine: .basalt model / selected_executable
+            # / basalt_path => basalt, else llama-server). Setting llama_cpp_path
+            # plus apply_engine_mode() makes get_binary_path() resolve the
+            # PATH binary via the llama_cpp_path search.
             window.llama_cpp_path = str(Path(llama_on_path).parent)
-            window.find_executables()
+            window.selected_executable = llama_on_path
+            window.apply_engine_mode()
 
             args = get_full_args(window)
             assert os.path.realpath(args[0]) == os.path.realpath(llama_on_path), \

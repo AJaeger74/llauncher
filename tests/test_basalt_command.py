@@ -132,7 +132,9 @@ def make_window(tmp: Path, model, exe: str = "llama-server", basalt_path=None, c
     if ctx is not None:
         param_sliders["-c"] = {"slider": FakeSlider(ctx), "edit": FakeLine(str(ctx))}
     return types.SimpleNamespace(
-        exe_combo=FakeCombo(exe),
+        # Es gibt keine Exe-Combo mehr — detect_engine leitet die Engine
+        # aus selected_executable (Name), selected_model und basalt_path ab.
+        selected_executable=exe,
         selected_model=model,
         mmproj_line=FakeLine(""),
         model_directory=str(tmp),

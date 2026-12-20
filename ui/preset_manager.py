@@ -29,7 +29,7 @@ from core.i18n import I18nManager
 gettext = I18nManager.get_instance().gettext
 
 from core.storage import load_presets, save_benchmarks, load_benchmarks, save_presets
-from engines.gguf_utils import combo_is_not_found, exe_display_name
+from engines.gguf_utils import get_binary_path
 
 
 def _preset_is_basalt(window, selected_model: str = "") -> bool:
@@ -253,7 +253,7 @@ def show_preset_save_dialog(window, param_sliders, PARAM_DEFINITIONS,
 
 def show_preset_load_dialog(window, param_sliders, PARAM_DEFINITIONS,
                             llama_cpp_path, model_directory, selected_model,
-                            mmproj_line, exe_combo):
+                            mmproj_line):
     """Dialog zum Laden eines Presets. Gibt (Preset-Name, Preset-Dict) zurück oder (None, None)."""
     
     presets = load_presets()
@@ -275,7 +275,7 @@ def show_preset_load_dialog(window, param_sliders, PARAM_DEFINITIONS,
 
 def show_preset_args(window, debug_text, preset_name: str, preset: dict,
                      param_sliders, PARAM_DEFINITIONS, llama_cpp_path,
-                     model_directory, selected_model, mmproj_line, exe_combo):
+                     model_directory, selected_model, mmproj_line):
     """Zeigt die vollständige Kommandozeile im Debug-Bereich."""
     
     # Basalt-Preset: das Modell geht als positionales Argument, die
@@ -302,16 +302,13 @@ def show_preset_args(window, debug_text, preset_name: str, preset: dict,
     
     args = []
     
-    # Executable (voller Pfad aus Preset oder Config)
+    # Executable (voller Pfad aus Preset oder engine-abhaengig geloest —
+    # Es gibt keine Combo-Auswahl mehr; get_binary_path folgt detect_engine)
     selected_exe = preset.get("selected_exe", "")
     if selected_exe and Path(selected_exe).exists():
         exe_path = selected_exe
     else:
-        exe_name = exe_display_name(exe_combo.currentText())
-        if not combo_is_not_found(exe_combo):
-            exe_path = str(Path(llama_cpp_path) / "build" / "bin" / exe_name)
-        else:
-            exe_path = ""
+        exe_path = get_binary_path(window) or ""
     
     if exe_path:
         args.append(exe_path)

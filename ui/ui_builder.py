@@ -166,7 +166,6 @@ class AutoFollowTextEdit(QTextEdit):
             scrollbar.setValue(scrollbar.maximum())
 
 
-from engines.gguf_utils import get_cpu_count, combo_is_not_found, exe_display_name, find_exe_by_name
 from core.storage import load_config, apply_preset, load_benchmarks
 from runtime.gpu_monitor import GPUMonitor, update_gpu_display
 from ui.float_slider_sync import create_float_slider, create_int_slider
@@ -240,9 +239,12 @@ def build_llauncher_ui(window):
     paths_layout.addRow(exe_path_header, exe_row)
     paths_layout.addRow(model_label, model_row)
     
-    window.exe_combo = QComboBox()
-    # find_executables() wird später bei apply_presets() aufgerufen
-    window.exe_combo.currentTextChanged.connect(window.on_exe_changed)
+    # Engine-Anzeige: read-only — Es gibt keine Auswahl mehr. Die aktive
+    # Engine (llama-server oder basalt) wird automatisch aus Modell/Config
+    # bestimmt (gguf_utils.detect_engine); das Label zeigt Name, Version
+    # und Build-Zeit der aktuellen Engine (command_builder.update_engine_display).
+    window.engine_display = QLabel()
+    window.engine_display.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     
     window.model_combo = QComboBox()
     window.update_model_dropdown()
@@ -252,7 +254,7 @@ def build_llauncher_ui(window):
     window.mmproj_line.setPlaceholderText(gettext("placeholder_mmproj"))
     window.mmproj_line.textChanged.connect(window._update_mmproj_validation)
     
-    paths_layout.addRow(gettext("lbl_exe_select"), window.exe_combo)
+    paths_layout.addRow(gettext("lbl_exe_select"), window.engine_display)
     paths_layout.addRow(gettext("lbl_model_select"), window.model_combo)
     paths_layout.addRow(gettext("lbl_mmproj_vision"), window.mmproj_line)
     
@@ -905,13 +907,6 @@ def setup_timers_and_load(window):
     Args:
         window: llauncher QMainWindow Instance (wird modifiziert)
     """
-    try:
-        from core.i18n import I18nManager
-        _gettext = I18nManager.get_instance().gettext
-    except Exception:
-        def _gettext(key):
-            return key
-
     # Timer für sekundliche Prüfung auf externe Prozesse
     window.process_check_timer = QTimer()
     window.process_check_timer.setInterval(1000)  # 1 Sekunde
@@ -922,61 +917,17 @@ def setup_timers_and_load(window):
     # Zuerst Config laden (setzt llama_cpp_path, theme, model_directory aus config.json)
     window.load_config()
     
-    # Dann Executables suchen (mit dem aus Config geladenen Pfad)
-    window.exe_combo.blockSignals(True)
-    try:
-        window.find_executables()
-    finally:
-        # Signale wieder freigeben — sonst ist on_exe_changed fuer den
-        # restlichen Lebenszyklus tot (manueller Exe-Wechsel in der Combo
-        # lost dann Config-Save, Cache-Type-Update und Modus-Schalt aus)
-        window.exe_combo.blockSignals(False)
+    # Engine-Anzeige + Engine-abhaengige UI initialisieren. Es gibt keine
+    # Combo-Auswahl mehr — die aktive Engine folgt dem geladenen Config-
+    # Zustand (selected_model/selected_executable/basalt_path; detect_engine).
+    # apply_engine_mode fuellt das Engine-Display-Label (Name · Version ·
+    # Build-Zeit), parst die Cache-Typ-Optionen aus dem gelosten Binary und
+    # schaltet das Parameter-Panel (Labels/Sichtbarkeit/Verzeichnis-Feld).
+    window.apply_engine_mode()
     
-    # Gespeicherte Binary aus Config selektieren (muss NACH find_executables passieren,
-    # weil erst dann Items in der ComboBox sind)
-    try:
-        config_path = Path.home() / ".llauncher" / "config.json"
-        with open(config_path, 'r') as f:
-            cfg = json.load(f)
-        selected_exec = cfg.get("selected_executable") or cfg.get("selected_exe")
-        if selected_exec:
-            # Extrahiere nur den Dateinamen aus dem vollen Pfad für den Vergleich
-            exe_filename = Path(selected_exec).name
-            idx = find_exe_by_name(window.exe_combo, exe_filename)
-            if idx >= 0:
-                window.exe_combo.setCurrentIndex(idx)
-            else:
-                # Wenn gespeicherte Binary nicht mehr gefunden (z.B. umbenannt), Default setzen
-                exe_index = find_exe_by_name(window.exe_combo, "llama-server")
-                if exe_index >= 0:
-                    window.exe_combo.setCurrentIndex(exe_index)
-    except Exception as e:
-        window.debug_text.append(f"⚠ {_gettext('msg_binary_load_config_failed').format(error=e)}")
-    
-    # Fallback-Default: llama-server wenn noch nichts ausgewählt wurde
-    if not exe_display_name(window.exe_combo.currentText()):
-        exe_index = find_exe_by_name(window.exe_combo, "llama-server")
-        if exe_index >= 0:
-            window.exe_combo.setCurrentIndex(exe_index)
-    
-    # Cache-Type K/V Dropdowns nach Startup initialisieren (Signal feuert nicht bei programmatischer Auswahl!)
-    exe_name = exe_display_name(window.exe_combo.currentText()).strip()
-    if exe_name and not combo_is_not_found(window.exe_combo):
-        from engines.gguf_utils import get_binary_path
-        exe_full_path = get_binary_path(window)
-        try:
-            window.update_cache_type_options(exe_full_path)
-        except Exception as e:
-            window.debug_text.append(f"⚠ {_gettext('msg_cache_type_init_failed').format(error=e)}")
-    
-    # Model dropdown neu laden
+    # Model dropdown neu laden (load_config hat model_directory/selected_model
+    # gesetzt — die Modell-Liste hängt davon ab).
     window.update_model_dropdown()
-    
-    # Panel-Modus an die (aus Config gewählte) Engine anpassen — eine
-    # gespeicherte basalt-Auswahl in der Combo schaltet so direkt in den
-    # Basalt-Modus (Labels/Zeilen/Header/Verzeichnis-Feld).
-    from engines.command_builder import update_engine_param_ui
-    update_engine_param_ui(window)
     
     # Benchmark-Datei aus Config laden und ins UI-Feld setzen
     try:

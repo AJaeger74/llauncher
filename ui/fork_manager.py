@@ -28,7 +28,7 @@ except ImportError:
     def gettext(key):
         return key
 
-from engines.gguf_utils import add_exe_item, exe_display_name
+from engines.gguf_utils import get_binary_path
 
 
 LLAMA_JSON_PATH = Path.home() / ".llauncher" / "llama.json"
@@ -879,68 +879,27 @@ class ForkManagerDialog(QDialog):
             self.parent().exe_line.setText(self._fork_dir)
             print(f"[FORK-DEBUG] exe_line nach Zeile 832 -> {self.parent().exe_line.text()}", file=sys.stderr)
 
-        # Refresh executables (now checks build/bin/)
-        if self.parent() and hasattr(self.parent(), 'find_executables'):
-            self.parent().find_executables()
-            print(f"[FORK-DEBUG] exe_line nach find_executables -> {self.parent().exe_line.text()}", file=sys.stderr)
-
-        # Auto-select llama-server if available
-        if self.parent() and hasattr(self.parent(), 'exe_combo'):
-            combo = self.parent().exe_combo
-            print(f"[FORK-DEBUG] exe_combo count vor clear: {combo.count()}", file=sys.stderr)
-            combo.clear()
+        # Fork-Binary als aktives Exe verankern. Es gibt keine Combo
+        # mehr — set_selected_executable persistiert selected_executable
+        # und refresht Engine-Display, Cache-Typen und Panel. Reihenfolge:
+        # build/bin/ zuerst (cmake-Default), dann build/, dann root.
+        if self.parent() and hasattr(self.parent(), 'set_selected_executable'):
             exe_dir = Path(self._fork_dir)
-            for d in [exe_dir, exe_dir / "build", exe_dir / "build" / "bin"]:
-                if d.exists():
-                    try:
-                        items = sorted(list(d.iterdir()))
-                        print(f"[FORK-DEBUG] Verzeichnis {d}: {len(items)} Einträge", file=sys.stderr)
-                        for f in items:
-                            if f.is_file() and f.name == "llama-server":
-                                add_exe_item(combo, f.name, exe_path=str(f))
-                                print(f"[FORK-DEBUG] Hinzugefügt: {f.name} aus {d}", file=sys.stderr)
-                    except Exception as e:
-                        print(f"[FORK-DEBUG] Fehler bei {d}: {type(e).__name__}: {e}", file=sys.stderr)
-
-            # Select build/bin/llama-server (last occurrence = build/bin, not root)
-            idx = -1
-            for i in range(combo.count() - 1, -1, -1):
-                if exe_display_name(combo.itemText(i)) == "llama-server":
-                    idx = i
+            chosen = None
+            for d in [exe_dir / "build" / "bin", exe_dir / "build", exe_dir]:
+                cand = d / "llama-server"
+                if cand.is_file():
+                    chosen = str(cand)
                     break
-            print(f"[FORK-DEBUG] Gefundener Index für llama-server: {idx}", file=sys.stderr)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
-                print(f"[FORK-DEBUG] setCurrentIndex({idx}) aufgerufen", file=sys.stderr)
+            if chosen is None:
+                chosen = str(exe_dir / "build" / "bin" / "llama-server")
+            self.parent().set_selected_executable(chosen)
+            print(f"[FORK-DEBUG] selected_executable -> {chosen}", file=sys.stderr)
 
-            # Update cache-type options for the new binary
-            if self.parent() and hasattr(self.parent(), 'update_cache_type_options'):
-                exe_name = exe_display_name(combo.currentText())
-                if exe_name:
-                    binary_path = str(Path(self._fork_dir) / "build" / "bin" / exe_name)
-                    if not Path(binary_path).exists():
-                        binary_path = str(Path(self._fork_dir) / "build" / exe_name)
-                    if not Path(binary_path).exists():
-                        binary_path = str(Path(self._fork_dir) / exe_name)
-                    self.parent().update_cache_type_options(binary_path)
-
-            # Save config
-            if self.parent() and hasattr(self.parent(), 'exe_combo'):
-                selected = exe_display_name(self.parent().exe_combo.currentText())
-                if selected:
-                    exe_full_path = str(Path(self._fork_dir) / "build" / "bin" / selected)
-                    if not Path(exe_full_path).exists():
-                        exe_full_path = str(Path(self._fork_dir) / "build" / selected)
-                    if not Path(exe_full_path).exists():
-                        exe_full_path = str(Path(self._fork_dir) / selected)
-                    from core.storage import save_config
-                    save_config({
-                        "llama_cpp_path": self._fork_dir,
-                        "selected_executable": exe_full_path,
-                    })
-                    self.parent().exe_line.setText(self._fork_dir)
-                    print(f"[FORK-DEBUG] exe_line nach save_config -> {self.parent().exe_line.text()}", file=sys.stderr)
-                    print(f"[FORK-DEBUG] selected_executable in config -> {exe_full_path}", file=sys.stderr)
+        # llama_cpp_path mitpersistieren (nächster Start lädt das Fork-Verzeichnis)
+        if self.parent() and hasattr(self.parent(), 'llama_cpp_path'):
+            from core.storage import save_config
+            save_config({"llama_cpp_path": str(self._fork_dir)})
 
         self._dump_to_debug(
             f"[FORK] Switched to {self._fork_name} -> {self._fork_dir}"

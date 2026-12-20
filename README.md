@@ -72,11 +72,15 @@ Run test inference and save results:
 - Automatic chat template application per model family (Gemma, Qwen, Llama, Mistral, Nemotron, Hermes, Phi) to prevent generation collapse
 
 ◆ **Model Selection + Path Configuration**
-- llama.cpp directory + executable selection
+- llama.cpp directory (browse dialog; the active engine is detected
+  automatically, there is no executable picker)
 - Dropdown with all `.gguf` files from model directory
-- Detected executables are listed with version and build time
+- The current engine is shown read-only with version and build time
   (`name · version · built <date>`, from `<exe> --version` + file mtime;
-  full `--version` output as tooltip)
+  full `--version` output as tooltip). Engine switching follows model
+  selection, config, process adoption and the Fork/Basalt managers
+  (`.basalt` model or `basalt` executable/`basalt_path` => Basalt,
+  else llama-server)
 - mmproj path for vision models (saved with presets)
 - GGUF metadata inspection: context length, tensor count, model info via HTTP API
 - Paths saved in `~/.llauncher/config.json`
@@ -228,8 +232,9 @@ Full status and the llama.cpp ↔ Basalt parameter mapping: `BASALT-PLAN.md`.
 - Basalt presets store the installation root under `basalt_path` instead of
   `llama_cpp_path` (the GUI directory field switches to "Basalt directory"
   in Basalt mode; re-saving a preset migrates the key).
-- Basalt mode activates when the selected model ends in `.basalt` or the
-  selected executable is named `basalt`.
+- Basalt mode activates automatically when the selected model ends in
+  `.basalt`, or the active executable/`basalt_path` is a `basalt`
+  installation — there is no manual engine selection.
 
 ### Installation / Update via GUI
 
@@ -260,9 +265,9 @@ dialog (`basalt_manager.py`):
   share the same model files instead of duplicating them. A real
   `models/` directory with content is never touched.
 - After a successful build the installation can be adopted as the active
-  Basalt directory (`basalt_path` in `config.json`): the `basalt` binary
-  then also appears under "Detected executables" and the GUI switches to
-  Basalt mode (labels, Basalt-only rows, directory field).
+  Basalt directory (`basalt_path` in `config.json`): the GUI switches to
+  Basalt mode (labels, Basalt-only rows, directory field) and the engine
+  display shows the `basalt` binary with its version and build time.
 
 ### Command Shape
 
