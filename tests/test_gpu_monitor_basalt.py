@@ -248,5 +248,109 @@ class TestSchemaSniffing(unittest.TestCase):
         self.assertIn("kv_bpv", result)
 
 
+class FakeStatsLabel:
+    """Stand-in für das stats_label — sammelt nur den setText-Text."""
+
+    def __init__(self):
+        self._text = ""
+
+    def setText(self, s):
+        self._text = s
+
+    def setToolTip(self, s):
+        pass
+
+    def text(self):
+        return self._text
+
+
+class TestStickyCtxDisplay(unittest.TestCase):
+    """CX-Suffix darf bei transientem /slots-Ausfall nicht verschwinden.
+
+    Der GPUMonitor laedt pro Zyklus (2 s) /slots per curl; schlaegt der
+    Poll fehl (Timeout, Server startet/neu laedt — Basalt liefert waehrend
+    des Modell-Loads eine LEERE Liste), kommt das Payload ohne "slots"-
+    Key. update_gpu_display soll dann das letzte bekannte Payload
+    weiterverwenden, statt das CX-Suffix aus der Zeile werfen.
+    """
+
+    def _make_window(self):
+        from runtime.monitoring_mixin import MonitoringMixin
+
+        class Win(MonitoringMixin):
+            def __init__(self):
+                self.stats_label = FakeStatsLabel()
+                self._model_info = None
+
+            def _get_vram_estimate_gb(self):
+                return 0.0  # VRAM-Optional-Weg stays out of the test
+
+            def update_status_from_slots(self, slots):
+                pass  # Status-Label fuer diesen Test nicht interessant
+
+        return Win()
+
+    def test_ctx_shown_and_persists_across_slots_less_cycle(self):
+        w = self._make_window()
+        w.update_gpu_display({
+            "total_mb": 16384, "used_mb": 8192, "gpu_usage": 40,
+            "temp": 50, "power_draw": 100.0,
+            "slots": {"ctx": 262144, "used_tokens": 1000,
+                      "any_processing": False, "is_processing": False},
+        })
+        self.assertIn("CX: 1,000/262,144", w.stats_label.text())
+        # Naechster Zyklus: /slots-Poll schlaegt fehl (kein "slots"-Key)
+        w.update_gpu_display({
+            "total_mb": 16384, "used_mb": 8192, "gpu_usage": 41,
+            "temp": 51, "power_draw": 101.0,
+        })
+        self.assertIn("CX: 1,000/262,144", w.stats_label.text(),
+                      "CX darf bei transientem Ausfall nicht verschwinden")
+        # Frischer Payload ueberschreibt den Sticky-Wert
+        w.update_gpu_display({
+            "total_mb": 16384, "used_mb": 8192, "gpu_usage": 42,
+            "temp": 52, "power_draw": 102.0,
+            "slots": {"ctx": 262144, "used_tokens": 2000,
+                      "any_processing": True, "is_processing": True},
+        })
+        self.assertIn("CX: 2,000/262,144", w.stats_label.text())
+
+    def test_no_cx_before_first_slots_and_after_engine_reset(self):
+        w = self._make_window()
+        # Noch nie ein erfolgreicher Poll + slots-loser Zyklus -> kein CX
+        w.update_gpu_display({"total_mb": 16384, "used_mb": 8192,
+                              "gpu_usage": 30, "temp": 45, "power_draw": 90.0})
+        self.assertNotIn("CX:", w.stats_label.text())
+        # Erst Daten, dann Engine-Reset (apply_engine_mode setzt
+        # _last_slots zurueck) -> CX verschwindet bis zum naechsten
+        # erfolgreichen Poll (kein verwaistes CX der alten Engine).
+        w.update_gpu_display({
+            "total_mb": 16384, "used_mb": 8192, "gpu_usage": 40,
+            "temp": 50, "power_draw": 100.0,
+            "slots": {"ctx": 4096, "used_tokens": 10,
+                      "any_processing": False, "is_processing": False},
+        })
+        self.assertIn("CX:", w.stats_label.text())
+        w._last_slots = None
+        w.update_gpu_display({"total_mb": 16384, "used_mb": 8192,
+                              "gpu_usage": 40, "temp": 50, "power_draw": 100.0})
+        self.assertNotIn("CX:", w.stats_label.text())
+
+    def test_basalt_empty_list_during_model_load_keeps_last_cx(self):
+        # Basalt liefert waehrend des Modell-Loads [] — _query_slots
+        # mappt das auf None, der Emit traegt dann kein "slots"-Key.
+        w = self._make_window()
+        w.update_gpu_display({
+            "total_mb": 24576, "used_mb": 20000, "gpu_usage": 80,
+            "temp": 60, "power_draw": 300.0,
+            "slots": {"ctx": 1048576, "used_tokens": 62954,
+                      "any_processing": True, "is_processing": True},
+        })
+        # Zyklus mit leerer /slots-Antwort (Modell-Load)
+        w.update_gpu_display({"total_mb": 24576, "used_mb": 20000,
+                              "gpu_usage": 80, "temp": 60, "power_draw": 300.0})
+        self.assertIn("CX: 62,954/1,048,576", w.stats_label.text())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

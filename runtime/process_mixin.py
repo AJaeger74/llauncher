@@ -660,6 +660,11 @@ class ProcessMixin:
         Cache-Typ-Optionen aus dem gelosten Binary und das
         Parameter-Panel (Labels/Sichtbarkeit/Verzeichnis-Feld).
         """
+        # Engine-Kontext gewechselt: letztes /slots-Payload der alten
+        # Engine verwerfen — das CX-Suffix (Sticky-Fallback in
+        # update_gpu_display) sonst bis zum ersten erfolgreichen Poll
+        # der neuen Engine verwaist.
+        self._last_slots = None
         # Engine-Display (Name · Version · Build-Zeit)
         self.refresh_engine_display()
         # Cache-Typ-Optionen aus dem aktiven Binary parsen

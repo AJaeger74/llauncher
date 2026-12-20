@@ -129,8 +129,17 @@ class MonitoringMixin:
             )
             self.stats_label.setToolTip("")
 
-        # Append live context usage from /slots API (only if server is actively processing)
+        # Append live context usage from /slots API. Ein transienter
+        # /slots-Ausfall (curl-Timeout, Server beschaeftigt — oder bei
+        # Basalt die LEERE Liste, die der Server waehrend des Modell-
+        # Loads liefert) soll das CX-Suffix nicht aus der Zeile
+        # verschwinden lassen: das letzte erfolgreiche Payload merken
+        # und fuer slots-lose Zyklen als Fallback verwenden.
         slots = data.get("slots")
+        if slots:
+            self._last_slots = slots
+        else:
+            slots = getattr(self, "_last_slots", None)
         if slots:
             used = slots.get("used_tokens", 0)
             ctx = slots.get("ctx", 0)
