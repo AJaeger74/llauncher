@@ -220,13 +220,58 @@ def apply_preset(window, preset: dict, name: Optional[str] = None):
         window.model_directory = model_dir  # Internes Attribut aktualisieren
         window.model_line.setText(model_dir)
 
-    # Engine-Anzeige + Cache-Typen + Panel auf das Preset nachziehen.
-    # Es gibt keine Combo-Auswahl mehr — die Engine folgt dem Preset
-    # (Modell-Endung/basalt_path/selected_exe; detect_engine). Das
-    # Preset-Exe wird direkt als selected_executable verankert.
+    # Engine-Zustand aus dem Preset ableiten (Es gibt keine Combo-Auswahl
+    # mehr). detect_engine priorisiert Modell-Endung > selected_executable >
+    # basalt_path — alle drei muesssen damit konsistent aus dem Preset
+    # gesetzt werden, sonst dominiert der Zustand der VORANGEIORGANISCHTEN
+    # Session (altes .basalt-Modell, altes basalt-Exe, altes basalt_path)
+    # und die Engine des Presets greift nicht.
+    preset_model_now = str(preset.get("selected_model", "") or "")
+    if preset_model_now:
+        window.selected_model = preset_model_now
     preset_exe = preset.get("selected_exe")
-    if preset_exe:
-        window.selected_executable = preset_exe
+    preset_exe_is_basalt = bool(preset_exe) and \
+        Path(preset_exe).name.lower() == "basalt"
+    preset_is_basalt = bool(preset.get("basalt_path")) \
+        or preset_model_now.lower().endswith(".basalt") \
+        or preset_exe_is_basalt
+    if preset_is_basalt:
+        if preset.get("basalt_path"):
+            window.basalt_path = preset["basalt_path"]
+        if preset_exe_is_basalt:
+            window.selected_executable = preset_exe
+        else:
+            # Preset traegt kein brauchbares basalt-Binary — aus
+            # basalt_path/Modellpfad ableiten (resolve_basalt), sonst
+            # nackter Name (detect_engine + get_binary_path kommen damit
+            # klar; PATH-Suche greift in get_binary_path).
+            try:
+                from engines.command_builder import resolve_basalt
+                window.selected_executable = \
+                    resolve_basalt(window).get("binary") or "basalt"
+            except Exception:
+                window.selected_executable = "basalt"
+    else:
+        # llama.cpp-Preset: Preset-Exe (falls vorhanden) gewinnt, sonst
+        # die klassische Binary unter dem llama_cpp_path des Presets
+        # (get_binary_path faellt auf die Verzeichnis-Suche zurueck,
+        # wenn der Pfad nicht existiert).
+        window.selected_executable = preset_exe or str(
+            Path(window.llama_cpp_path) / "build" / "bin" / "llama-server")
+    # Engine-Zustand persistieren, damit ein Neustart nicht auf die alte
+    # Config-Engine zurueckfaellt (selected_executable ist der
+    # Engine-/Exe-CARRIER der Config).
+    try:
+        cfg_updates = {"selected_executable": window.selected_executable}
+        if preset_is_basalt:
+            if getattr(window, "basalt_path", None):
+                cfg_updates["basalt_path"] = window.basalt_path
+        else:
+            cfg_updates["llama_cpp_path"] = window.llama_cpp_path
+        save_config(cfg_updates)
+    except Exception:
+        pass
+    # Engine-Display + Cache-Typen + Panel auf das Preset nachziehen.
     if hasattr(window, "apply_engine_mode"):
         window.apply_engine_mode()
     window.update_model_dropdown()

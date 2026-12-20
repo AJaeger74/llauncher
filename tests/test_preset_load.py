@@ -16,6 +16,9 @@ Verifiziert mit der ECHTEN llauncher-UI (offscreen, temporaeres Home):
   T8  Modell nicht im Dropdown: Warnung im Debug-Panel, kein Crash.
   T9  Altes/leeres Preset (ohne custom_commands/mmproj): Felder werden
       geleert, Load läuft durch.
+  T10 Basalt-Session -> llama-Preset: Engine schaltet auf llama-server
+      (Display, Header, exe_line, Panel-Labels, Command).
+  T11 llama-Session -> Basalt-Preset: Engine schaltet zurueck auf basalt.
 
 Das echte ~/.llauncher wird NICHT angefasst (temporaeres Home via Patch).
 Ein ggf. laufender Server auf :8080 wird ueber gestoppte Timer und
@@ -93,6 +96,7 @@ def main():
         from llauncher import llauncher
         from core.storage import apply_preset
         from engines.command_builder import get_full_args
+        from engines.gguf_utils import detect_engine
 
         tmpdir = Path(tmp)
         llama_dir = tmpdir / 'llama.cpp'
@@ -306,6 +310,80 @@ def main():
             check("-c 65536 ueber Modell-Kontext: Maximum 65536",
                   window.param_sliders["-c"]["slider"].maximum() == 65536,
                   str(window.param_sliders["-c"]["slider"].maximum()))
+
+            # ── T10: Basalt-Session -> llama-Preset schaltet die Engine ──
+            # Regression: apply_preset leitet den kompletten Engine-Zustand
+            # aus dem Preset ab. Ein vorher aktiver Basalt-Zustand
+            # (basalt_path, basalt-Exe, .basalt-Modell) darf die Engine
+            # eines llama-Presets nicht mehr dominieren.
+            basalt_root = tmpdir / "basalt-install"
+            (basalt_root / "bin").mkdir(parents=True)
+            basalt_bin = basalt_root / "bin" / "basalt"
+            basalt_bin.write_text(
+                "#!/bin/sh\necho 'basalt 0.7.3 (fake)'\n"
+                "echo 'usage: basalt serve [options]'\n")
+            basalt_bin.chmod(0o755)
+            basalt_model = basalt_root / "models" / "Probe-4B.basalt"
+            basalt_model.parent.mkdir(parents=True)
+            basalt_model.write_bytes(b"")
+
+            window.basalt_path = str(basalt_root)
+            window.selected_executable = str(basalt_bin)
+            window.selected_model = str(basalt_model)
+            window.apply_engine_mode()
+            app.processEvents()
+            check("T10 Vor-Zustand: Basalt-Modus aktiv",
+                  window.engine_display.text().startswith("basalt"),
+                  window.engine_display.text())
+
+            apply_preset(window, {
+                "name": "Llama nach Basalt",
+                "llama_cpp_path": str(llama_dir),
+                "model_directory": str(models_dir),
+                "selected_model": str(model),
+                "params": {"-c": 4096},
+            }, name="Llama nach Basalt")
+            app.processEvents()
+            check("T10 llama-Preset nach Basalt-Session: Engine llama-server",
+                  detect_engine(window) == "llama-server", detect_engine(window))
+            check("T10 llama-Preset: Display zeigt llama-server",
+                  window.engine_display.text().startswith("llama-server"),
+                  window.engine_display.text())
+            check("T10 llama-Preset: Header llama.cpp Verzeichnis:",
+                  window.exe_dir_header.text() == "llama.cpp Verzeichnis:",
+                  window.exe_dir_header.text())
+            check("T10 llama-Preset: exe_line = Preset-Pfad",
+                  window.exe_line.text() == str(llama_dir), window.exe_line.text())
+            check("T10 llama-Preset: -c Label llama.cpp-Variante",
+                  window.param_row_widgets["-c"]["label"].text() == "Kontextgröße (-c)",
+                  window.param_row_widgets["-c"]["label"].text())
+            args = get_full_args(window)
+            check("T10 llama-Preset: Command startet mit llama-server",
+                  bool(args) and Path(args[0]).name == "llama-server", str(args[:2]))
+            check("T10 llama-Preset: Preset-Modell uebernommen",
+                  window.selected_model == str(model.resolve()), window.selected_model)
+
+            # ── T11: llama-Session -> Basalt-Preset schaltet zurueck ────
+            apply_preset(window, {
+                "name": "Basalt nach Llama",
+                "basalt_path": str(basalt_root),
+                "model_directory": str(basalt_root / "models"),
+                "selected_model": str(basalt_model),
+                "params": {"-c": 8192},
+            }, name="Basalt nach Llama")
+            app.processEvents()
+            check("T11 Basalt-Preset: Engine basalt",
+                  detect_engine(window) == "basalt", detect_engine(window))
+            check("T11 Basalt-Preset: Display zeigt basalt",
+                  window.engine_display.text().startswith("basalt"),
+                  window.engine_display.text())
+            check("T11 Basalt-Preset: Header Basalt-Verzeichnis:",
+                  window.exe_dir_header.text() == "Basalt-Verzeichnis:",
+                  window.exe_dir_header.text())
+            args = get_full_args(window)
+            check("T11 Basalt-Preset: Command = basalt serve <modell>",
+                  len(args) >= 2 and Path(args[0]).name == "basalt"
+                  and args[1] == "serve", str(args[:3]))
         finally:
             window.close()
             app.processEvents()

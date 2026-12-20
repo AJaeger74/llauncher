@@ -794,7 +794,14 @@ def detect_engine(window) -> str:
     try:
         sel = str(getattr(window, "selected_executable", "") or "").strip()
         if sel:
-            return "basalt" if Path(sel).name.lower() == "basalt" else "llama-server"
+            name = Path(sel).name.lower()
+            if name == "basalt":
+                return "basalt"
+            if name in ("llama-server", "llama-server.exe"):
+                return "llama-server"
+            # Unbekannter Name (z.B. Venv-Python einer Basalt-Installation):
+            # nicht hart auf llama-server pinnen — basalt_path entscheidet
+            # im Fall-through, Default bleibt llama-server.
     except Exception:
         pass
     try:
