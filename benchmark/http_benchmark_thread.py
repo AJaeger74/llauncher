@@ -173,8 +173,8 @@ class HTTPBenchmarkRunner(QThread):
                     text_parts.append(text)
             doc.close()
             return '\n\n'.join(text_parts)
-        except ImportError:
-            self.output_signal.emit("PyMuPDF not installed\n")
+        except ImportError as e:
+            self.output_signal.emit(f"PyMuPDF import failed: {e}\n")
             return ""
         except Exception as e:
             self.output_signal.emit(f"PyMuPDF failed: {e}\n")
