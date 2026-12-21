@@ -163,19 +163,20 @@ class HTTPBenchmarkRunner(QThread):
             self._metrics["total_tokens"] = self._server_log_metrics['total_tokens']
     
     def _extract_pdf_text(self, pdf_path: str) -> str:
+        from core.dependencies import ensure_pymupdf
+        pymupdf = ensure_pymupdf(message_cb=self.output_signal.emit)
+        if pymupdf is None:
+            self.output_signal.emit("PDF text extraction unavailable (PyMuPDF missing).\n")
+            return ""
         try:
-            import fitz
             text_parts = []
-            doc = fitz.open(pdf_path)
+            doc = pymupdf.open(pdf_path)
             for page in doc:
                 text = page.get_text()
                 if text.strip():
                     text_parts.append(text)
             doc.close()
             return '\n\n'.join(text_parts)
-        except ImportError as e:
-            self.output_signal.emit(f"PyMuPDF import failed: {e}\n")
-            return ""
         except Exception as e:
             self.output_signal.emit(f"PyMuPDF failed: {e}\n")
             return ""

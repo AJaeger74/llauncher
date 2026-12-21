@@ -166,7 +166,9 @@ Prerequisites:
 pip install PyQt6 psutil PyMuPDF
 ```
 
-For PDF benchmarking, PyMuPDF is required. Alternative: `pip install pdfplumber`
+For PDF benchmarking, PyMuPDF is required. Alternative: `pip install pdfplumber`.
+A missing or broken PyMuPDF is installed automatically at first use
+(`core/dependencies.py`).
 
 Arch Linux: `pacman -S python-pyqt6 python-psutil`
 
