@@ -28,6 +28,25 @@ from ui.fork_manager import ForkManagerDialog
 from ui.hf_download_dialog import HfDownloadDialog
 from ui.settings_dialog import SettingsDialog
 
+
+def build_restart_argv(executable=None, argv=None):
+    """Baut die argv-Liste fuer den app-internen Neustart (z. B. nach
+    Sprachwechsel in den Einstellungen).
+
+    Das Skript-Argument (sys.argv[0]) MUSS erhalten bleiben:
+    ``os.execlp(PY, PY, *argv)`` erzeugt einen Kindprozess mit
+    ``argv = [interpreter, skript, ...]``. Faellt das Skript weg — etwa
+    weil nur ``sys.argv[1:]`` uebergeben wird — startet Python ohne
+    Skript (interaktiver Modus bzw. sofortiger Exit) und die GUI kommt
+    nach dem Neustart nicht zurueck.
+    """
+    if executable is None:
+        executable = sys.executable
+    if argv is None:
+        argv = sys.argv
+    return [executable, *argv]
+
+
 class DialogsMixin:
     """Settings-, Fork-, Basalt- und HF-Download-Dialoge."""
 
@@ -80,9 +99,11 @@ class DialogsMixin:
             # Restart app if language changed (to load new language from config)
             if dialog.restart_on_language_change:
                 self.close()
-                import os
-                import sys
-                os.execlp(sys.executable, sys.executable, *sys.argv[1:])
+                # Skript-Argument (sys.argv[0]) mitnehmen — sonst startet
+                # Python ohne Skript und die GUI kommt nach dem Restart
+                # nicht zurueck (build_restart_argv). Form: execlp(PY, PY,
+                # skript, args...) => Kind-sys.argv = [skript, args...].
+                os.execlp(sys.executable, *build_restart_argv())
             
             # Apply theme
             self.apply_theme(new_light)
