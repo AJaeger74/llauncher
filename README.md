@@ -140,6 +140,15 @@ error — observed on the Basalt engine — automatically stops and restarts
 the server. Add new rules there: pattern (regex, case-insensitive) plus
 action name.
 
+◆ **What's New Window**
+On startup, llauncher shows the current news from `NEWS.md` (repo root):
+- One file, one section per language (`## Deutsch` / `## English`); the
+  section matching the app language is shown (fallback: first section)
+- "Don't show again" checkbox persists the file's SHA-256 hash in
+  `config.json` (`whatsnew_hash`); any content change re-shows the news
+  for everyone, including users who dismissed it before
+- Just edit `NEWS.md` to announce new features — no code changes needed
+
 ◆ **GPU Monitoring (nvidia-smi)**
 Live data in status area:
 - GPU utilization (%)

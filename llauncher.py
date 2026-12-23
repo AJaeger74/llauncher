@@ -465,4 +465,9 @@ if __name__ == "__main__":
     window = llauncher(preset_name=args.preset)
     window.show()
 
+    # Neuigkeiten-Fenster (NEWS.md) — nach dem Hauptfenster, damit es
+    # nicht vor dem Main-Window auftaucht. Nie werfen (ui/whats_new.py).
+    from ui.whats_new import maybe_show_whats_new
+    maybe_show_whats_new(window)
+
     sys.exit(app.exec())

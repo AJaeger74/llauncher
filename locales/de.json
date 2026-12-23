@@ -223,6 +223,8 @@
   "dlg_select_path": "Pfad wählen",
   "dlg_select_benchmark_file": "Benchmark-Datei wählen",
   "msg_error_title": "Fehler",
+  "msg_whatsnew_title": "Neu in llauncher",
+  "msg_whatsnew_dont_show_again": "Nicht mehr anzeigen",
   "msg_config_read_failed": "Konnte Config nicht lesen: {error}",
   "placeholder_benchmark_prompt": "Benchmark-Prompt hier eingeben...",
   "placeholder_mmproj": "Optional: mmproj für Vision-Modelle",
