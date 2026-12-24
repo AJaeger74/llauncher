@@ -147,6 +147,10 @@ On startup, llauncher shows the current news from `NEWS.md` (repo root):
 - "Don't show again" checkbox persists the file's SHA-256 hash in
   `config.json` (`whatsnew_hash`); any content change re-shows the news
   for everyone, including users who dismissed it before
+- Markdown markup is rendered: `**bold**`, `*italic*`, `` `code` ``,
+  headings, lists, quotes, code blocks, and clickable links — both
+  `[Label](url)` and bare URLs (see `core/markdown_render.py`);
+  clicking a link opens it in the system default browser
 - Just edit `NEWS.md` to announce new features — no code changes needed
 
 ◆ **GPU Monitoring (nvidia-smi)**

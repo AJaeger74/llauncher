@@ -8,23 +8,13 @@ vorherigen Neuigkeit "Nicht mehr anzeigen" angekreuzt hatten.
 
 ## Deutsch
 
-**Neu: "Was ist neu"-Fenster**
+Ich wünsche frohe Festtage und einen guten Rutsch! Wenn Dir **llauncher** gefällt, freue ich mich sehr über einen Stern auf GitHub:
 
-Beim Start von llauncher erscheint jetzt ein Fenster mit den aktuellen
-Neuigkeiten. Quelle ist die Datei `NEWS.md` im Repo-Stammverzeichnis.
-
-- "Nicht mehr anzeigen" blendet die Neuigkeit aus, bis sich die Datei
-  wieder ändert.
-- Der zur App-Sprache passende Abschnitt (`## Deutsch` / `## English`)
-  wird angezeigt; fehlt der Abschnitt, greift der erste.
+→ https://github.com/AJaeger74/llauncher
 
 ## English
 
-**New: "What's New" window**
+Wishing you happy holidays and a great start to the new year! If you enjoy using **llauncher**, I would really appreciate a star on GitHub:
 
-When llauncher starts, a window now shows the current news. The source
-is the file `NEWS.md` in the repository root.
+→ https://github.com/AJaeger74/llauncher
 
-- "Don't show again" hides the news until the file changes again.
-- The section matching the app language (`## Deutsch` / `## English`)
-  is shown; if it is missing, the first section is used.
